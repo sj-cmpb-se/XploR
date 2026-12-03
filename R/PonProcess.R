@@ -55,6 +55,7 @@ PonProcess <- function(pon_file, blacklist_bed, whitelist_bed, cytoband, detecta
   cytoband$chrom <- gsub("chr","",cytoband$chrom)
   cytoband$chromStart <- cytoband$chromStart + 1
   detectable_edge_df <- panel_intervals_pos %>%
+    dplyr::filter(chrom %in% c(as.character(1:22), "X", "Y")) %>%
     dplyr::rowwise() %>%
     dplyr::mutate( start_cytoband = FindCytoband( cytoband, chrom = chrom, pos = start ),
             end_cytoband = FindCytoband( cytoband, chrom = chrom, pos = end)) %>%
