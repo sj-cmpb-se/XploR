@@ -1522,12 +1522,18 @@ PlotBAF <- function( seg_corr, out_dir, prefix ){
 #' @param min_valley_drop minimum valley drop for keeping the peaks, default is 0
 #' @return peak values and weights
 find_peaks <- function(values, min_valley_drop = 0 ){
-  baf <- values
+  baf <- values[is.finite(values)]
+  if (length(baf) < 2L) {
+    return(data.frame(peak_mean = numeric(0), proportion = numeric(0)))
+  }
   # Estimate density
   dens <- density(baf, bw = "nrd0")  # 'bw' can be tuned
 
   # Find local maxima (peaks)
   peaks_idx <- which(diff(sign(diff(dens$y))) == -2) + 1
+  if (length(peaks_idx) == 0L) {
+    return(data.frame(peak_mean = numeric(0), proportion = numeric(0)))
+  }
   # remove peaks have shallow dips
   repeat {
 
@@ -1615,23 +1621,28 @@ RefineMAF <- function( tmp_seg, pon_ref, tmp_maf, out_dir, prefix,
     return(each_BAFs)
   }
   test_balance_KDE <- function( tumor_bafs, bafminproportion, gmm_mean ){
-    tumor_bafs <- tumor_bafs[ !is.na(tumor_bafs)]
-    kde_re <- find_peaks(tumor_bafs,min_valley_drop = 0)
+    tumor_bafs <- tumor_bafs[ is.finite(tumor_bafs) ]
+    if (length(tumor_bafs) < 2L) {
+      return(NA_character_)
+    }
+    kde_re <- find_peaks(tumor_bafs, min_valley_drop = 0)
     kde_re <- kde_re %>% dplyr::filter( proportion >= bafminproportion)
-    if(nrow(kde_re) == 1){
-      if(  kde_re$peak_mean[1] <= 0.55 && kde_re$peak_mean[1] >= 0.43 ){ balance <- "balanced"
-      }else{
+    if (nrow(kde_re) == 0L) {
+      return(NA_character_)
+    } else if (nrow(kde_re) == 1L) {
+      if ( !is.na(kde_re$peak_mean[1]) && kde_re$peak_mean[1] <= 0.55 && kde_re$peak_mean[1] >= 0.43 ) {
+        balance <- "balanced"
+      } else {
         balance <- "imbalanced" ## broad peak
       }
-    }else{
+    } else {
       kde_re <- kde_re %>% arrange( desc(proportion))
       peak_diff <- abs(kde_re$peak_mean[1] - kde_re$peak_mean[2])
-      if( peak_diff <= 0.05 ){
+      if ( !is.na(peak_diff) && peak_diff <= 0.05 ) {
         balance <- "balanced"
-      }else{
+      } else {
         balance <- "imbalanced"
       }
-
     }
     return(balance)
   }
@@ -1674,7 +1685,7 @@ RefineMAF <- function( tmp_seg, pon_ref, tmp_maf, out_dir, prefix,
           seed = 1L
         )
     if (is.na(baf_estimate["baf_peak1"]) && is.na(baf_estimate["baf_peak2"]) ){
-      balanced_round2 <- NA
+      balanced_round2 <- NA_character_
     } else if (!is.na(baf_estimate["baf_peak1"]) && is.na(baf_estimate["baf_peak2"])) {
       balanced_round2 <- "balanced"
     } else {
@@ -1694,14 +1705,18 @@ RefineMAF <- function( tmp_seg, pon_ref, tmp_maf, out_dir, prefix,
       ]
 
     baf_df <- find_peaks( tumor_bafs )
-        baf_df <- baf_df %>% dplyr::filter( proportion > bafminproportion) %>% dplyr::arrange( -proportion )
-    tumor_peak_maf <- ifelse( baf_df$peak_mean[1] <= 0.5, baf_df$peak_mean[1] , 1-baf_df$peak_mean[1])
+    baf_df <- baf_df %>% dplyr::filter( proportion > bafminproportion) %>% dplyr::arrange( -proportion )
+    if (nrow(baf_df) > 0L && is.finite(baf_df$peak_mean[1])) {
+      tumor_peak_maf <- ifelse( baf_df$peak_mean[1] <= 0.5, baf_df$peak_mean[1] , 1 - baf_df$peak_mean[1])
+    } else {
+      tumor_peak_maf <- NA_real_
+    }
 
     baf_normal_df <- find_peaks(pon_bafs)
     baf_normal_df <- baf_normal_df %>% dplyr::arrange( -proportion )
-    normal_peak_maf <- as.numeric( baf_normal_df$peak_mean[1] )
+    normal_peak_maf <- if (nrow(baf_normal_df) > 0L) as.numeric( baf_normal_df$peak_mean[1] ) else NA_real_
 
-    if (tumor_peak_maf >= 0.44) {
+    if (is.finite(tumor_peak_maf) && tumor_peak_maf >= 0.44) {
       tumor_peak_maf <- min(
         tumor_peak_maf + 0.01,
         0.5
@@ -1716,16 +1731,23 @@ RefineMAF <- function( tmp_seg, pon_ref, tmp_maf, out_dir, prefix,
       balance_tag <- balanced_round1
     }
 
-    if( abs(gmm_mean - baf_estimate["baf_maf"]) <= 0.05 ||
-        (balanced_round1== "balanced" && balanced_round2== "balanced") ||
-        (balanced_round1== "imbalanced" && balanced_round2== "imbalanced")){
-      final_baf <- baf_estimate["baf_maf"]
-    }else{
+    baf_maf <- unname(as.numeric(baf_estimate["baf_maf"]))
+    use_baf_maf <- is.finite(baf_maf) && (
+      abs(gmm_mean - baf_maf) <= 0.05 ||
+        (identical(balanced_round1, "balanced") && identical(balanced_round2, "balanced")) ||
+        (identical(balanced_round1, "imbalanced") && identical(balanced_round2, "imbalanced"))
+    )
+    if (use_baf_maf) {
+      final_baf <- baf_maf
+    } else if (is.finite(tumor_peak_maf) && abs(gmm_mean - tumor_peak_maf) < 0.1) {
       final_baf <- tumor_peak_maf
-      if( abs(gmm_mean - tumor_peak_maf) >= 0.1){ final_baf <- gmm_mean} }
+    } else {
+      final_baf <- gmm_mean
+    }
 
-
-    if( balance_tag == "balanced" && final_baf >= 0.45) { final_baf <- 0.5 }
+    if (identical(balance_tag, "balanced") && is.finite(final_baf) && final_baf >= 0.45) {
+      final_baf <- 0.5
+    }
 
     return( list(gmm_mean_corr = final_baf, balance_tag = balance_tag) )
       } else{
