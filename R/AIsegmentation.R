@@ -72,19 +72,21 @@ ReadAI <- function(aitype, ballele, minsnpcov, gender){
 #' @param next_row A data frame row (as a list or tibble row) representing the next segment. Must include relevant columns (e.g., \code{gmm_mean}, \code{gmm_weight}, \code{nonzero_count}).
 #' @param mergeai Numeric. Threshold for the difference in MAF (gmm_mean) between adjacent segments to allow merging.
 #' @param snpmin Numeric. Minimum SNP count required for a segment to be considered as a separate segment.
+#' @param mergeaiminweight Numeric. Segments whose main MAF-cluster weight is at or below this value are always merged. Default 0.2.
+#' @param snpminfactor Numeric. A segment needs at least \code{snpminfactor * snpmin} informative SNPs to be kept separate. Default 2.
 #'
 #' @return Logical value: \code{TRUE} if the two segments should be merged, \code{FALSE} otherwise.
 #'
 #' @noRd
 
-MergeAICheck <- function(cur_row,next_row, mergeai, snpmin){
+MergeAICheck <- function(cur_row,next_row, mergeai, snpmin, mergeaiminweight = 0.2, snpminfactor = 2){
   # Merge if
   # ai segment diff <= mergeai or one of the ai segment quality is fail
   if(abs( as.numeric(cur_row$gmm_mean) - as.numeric(next_row$gmm_mean)) <= mergeai ){
     re <- TRUE
   }else if( !is.na(cur_row$gmm_weight) & !is.na(next_row$gmm_weight)){
-    if(min(cur_row$gmm_weight , next_row$gmm_weight ) <= 0.2||
-       min(cur_row$nonzero_count, next_row$nonzero_count) < 2*snpmin ){ re <- TRUE }else{re <- FALSE}
+    if(min(cur_row$gmm_weight , next_row$gmm_weight ) <= mergeaiminweight||
+       min(cur_row$nonzero_count, next_row$nonzero_count) < snpminfactor*snpmin ){ re <- TRUE }else{re <- FALSE}
   } else{ re <- FALSE}
   return(re)
 }
@@ -153,8 +155,10 @@ ClusterAdjacent <- function(values, weights, threshold = 0.01) {
 #' @param min_n Minimum number of usable BAF values. Default 10.
 #' @param n_resample Number of matched subsampling iterations. Default 100.
 #' @param bafminproportion Minimum proportion of SNPs required for a BAF peak
-#'   to be retained for MAF estimation; smaller peaks are excluded. default is 0.25
-#' @param bafminseparationsd Minimum peak separation in units of fitted SD. Default 1.1.
+#'   to be retained for MAF estimation; smaller peaks are excluded. No default here;
+#'   \code{RunAIsegmentation} passes 0.3.
+#' @param bafminseparationsd Minimum peak separation in units of fitted SD. No default here;
+#'   \code{RunAIsegmentation} passes 1.1.
 #' @param seed Random seed for reproducible subsampling.
 #'
 #' @return Named numeric vector containing:
@@ -584,6 +588,9 @@ EstimateMAFfromBAF <- function(
 #' Clusters with similar means (within a threshold) are merged. If there are insufficient values or nearly no variance, a simple mean is returned.
 #'
 #' @param maf_values Numeric vector of MAF values.
+#' @param gmmmaxg Integer. Maximum number of mixture components tried by \code{Mclust} (G = 1:gmmmaxg). Default 5.
+#' @param gmmmergethreshold Numeric. Adjacent component means closer than this are merged. Default 0.02.
+#' @param gmmminn Integer. Minimum number of MAF values required to fit the mixture; otherwise the plain mean is used. Default 3.
 #'
 #' @return Named numeric vector with elements:
 #'   \item{gmm_mean}{The mean of the most prominent cluster (capped at 0.5).}
@@ -596,18 +603,18 @@ EstimateMAFfromBAF <- function(
 #' @import mclust
 #' @importFrom mclust Mclust mclustBIC
 #' @noRd
-EstimateMAFbyGMM <- function(maf_values){
+EstimateMAFbyGMM <- function(maf_values, gmmmaxg = 5, gmmmergethreshold = 0.02, gmmminn = 3){
   logit  <- function(p) qlogis(pmin(pmax(p, 1e-6), 1 - 1e-6))
   ilogit <- function(x) plogis(x)
   n_mafs <- length(maf_values)
   sd <- sd( maf_values, na.rm = T )
-  if( n_mafs >= 3 && sd >= 1e-6 ){
+  if( n_mafs >= gmmminn && sd >= 1e-6 ){
     maf_values_trans <- logit(maf_values * 2)
-    gmm_model <- mclust::Mclust(maf_values_trans, G = 1:5)
+    gmm_model <- mclust::Mclust(maf_values_trans, G = 1:gmmmaxg)
     means <- ilogit(gmm_model$parameters$mean) / 2
     weights <- gmm_model$parameters$pro
     if(gmm_model$G >= 2){
-      re <- ClusterAdjacent(values = means, weights = weights, threshold = 0.02)
+      re <- ClusterAdjacent(values = means, weights = weights, threshold = gmmmergethreshold)
       means <- re$means
       weights <- re$weights
       num_components <- length(re$means)
@@ -667,7 +674,9 @@ EstimateMAFbyGMM <- function(maf_values){
 #' @importFrom tibble tibble
 #' @importFrom tidyr unnest_wider
 #' @noRd
-MergeAIRow <- function(df, mergeai, snpmin, tmp_maf  ) {
+MergeAIRow <- function(df, mergeai, snpmin, tmp_maf,
+                       mergeaiminweight = 0.2, snpminfactor = 2,
+                       gmmmaxg = 5, gmmmergethreshold = 0.02, gmmminn = 3 ) {
 
   if(nrow(df) > 1 ){
     i <- 1
@@ -675,7 +684,8 @@ MergeAIRow <- function(df, mergeai, snpmin, tmp_maf  ) {
       cur_row <- df[i,]
       next_row <- df[ i+1,]
 
-      if (  MergeAICheck(cur_row = cur_row, next_row = next_row, mergeai = mergeai, snpmin = snpmin) ) {
+      if (  MergeAICheck(cur_row = cur_row, next_row = next_row, mergeai = mergeai, snpmin = snpmin,
+                         mergeaiminweight = mergeaiminweight, snpminfactor = snpminfactor) ) {
         #print( paste0("i is :", i ))
         #print(paste0("Cur_row is :", cur_row))
         #print(paste0("Next_row is:", next_row))
@@ -693,7 +703,8 @@ MergeAIRow <- function(df, mergeai, snpmin, tmp_maf  ) {
           size = End - Start,
           snp_count = cur_row$snp_count + next_row$snp_count,
           #Estimated_maf= list(EstimateMAFbyGMM(maf_values = c(cur_row_mafs, next_row_mafs))) ,
-          Estimated_maf = list(EstimateMAFbyGMM(maf_values = cur_next_mafs$maf )),
+          Estimated_maf = list(EstimateMAFbyGMM(maf_values = cur_next_mafs$maf, gmmmaxg = gmmmaxg,
+                                              gmmmergethreshold = gmmmergethreshold, gmmminn = gmmminn )),
           nonzero_count = cur_row$nonzero_count + next_row$nonzero_count,
           each_maf = paste( cur_next_mafs$maf , collapse = ";")
         ) %>%
@@ -727,13 +738,17 @@ MergeAIRow <- function(df, mergeai, snpmin, tmp_maf  ) {
 #'
 #' @importFrom dplyr arrange
 #' @noRd
-CallMerge <- function(data, AIorSeg, tmp_maf, snpmin, mergeai, mergecov){
+CallMerge <- function(data, AIorSeg, tmp_maf, snpmin, mergeai, mergecov,
+                      mergeaiminweight = 0.2, snpminfactor = 2,
+                      gmmmaxg = 5, gmmmergethreshold = 0.02, gmmminn = 3){
 
   if(AIorSeg == "AI"){
     data<- data %>%
       dplyr::arrange(by=Chromosome, Start, na.last = T)
     bychr <- split(data,f=data$Chromosome)
-    bychr <- lapply(bychr,function(x) MergeAIRow(df = x, tmp_maf = tmp_maf, snpmin = snpmin, mergeai = mergeai))
+    bychr <- lapply(bychr,function(x) MergeAIRow(df = x, tmp_maf = tmp_maf, snpmin = snpmin, mergeai = mergeai,
+                                                 mergeaiminweight = mergeaiminweight, snpminfactor = snpminfactor,
+                                                 gmmmaxg = gmmmaxg, gmmmergethreshold = gmmmergethreshold, gmmminn = gmmminn))
     }
   if(AIorSeg == "Seg"){
     data<- data %>%
@@ -757,6 +772,7 @@ CallMerge <- function(data, AIorSeg, tmp_maf, snpmin, mergeai, mergecov){
 #' @param maxbinsize Maximum bin size.( default: 1000000 )
 #' @param minbinsize Minimum bin size.( default: 500000 )
 #' @param minsnpcov Minimum coverage of SNP sites to be included. ( default: 20 )
+#' @param gmmmaxg,gmmmergethreshold,gmmminn Passed to \code{EstimateMAFbyGMM} (tumor bins only).
 #'
 #' @return A tibble with one row per bin and columns:
 #'   \item{Chromosome}{Chromosome identifier.}
@@ -773,7 +789,8 @@ CallMerge <- function(data, AIorSeg, tmp_maf, snpmin, mergeai, mergecov){
 BinMaf <- function(data, datatype,
                    maxgap = 2000000, snpnum = 20,
                    maxbinsize = 1000000, minbinsize = 500000,
-                   minsnpcov = 20 ){
+                   minsnpcov = 20,
+                   gmmmaxg = 5, gmmmergethreshold = 0.02, gmmminn = 3 ){
 
   if (datatype == "pon"){
 
@@ -868,7 +885,8 @@ BinMaf <- function(data, datatype,
   if( datatype == "tumor"){
    binned <- binned %>%
       dplyr::group_by(Chromosome, bin, Start, End, size, snp_count) %>%
-      dplyr::summarise( Estimated_maf = list(EstimateMAFbyGMM(maf_values = maf[maf != 0] )),
+      dplyr::summarise( Estimated_maf = list(EstimateMAFbyGMM(maf_values = maf[maf != 0], gmmmaxg = gmmmaxg,
+                                            gmmmergethreshold = gmmmergethreshold, gmmminn = gmmminn )),
       nonzero_count = sum(maf != 0),
       each_maf = paste(maf[maf != 0 ], collapse = ";"),
       each_baf = paste(BAF[BAF != 0 & BAF != 1 ], collapse = ";"),
@@ -921,6 +939,22 @@ BinMaf <- function(data, datatype,
 #' @param cbssmooth Character. If using the \code{"cbs"} segmentation method, set to \code{"yes"} to apply smoothing before segmentation, or \code{"no"} to skip smoothing.
 #' @param pon_ref Data frame. Panel of normal reference for bias correction (required for bias correction step).
 #' @param gender Character. If \code{"female"}, the X chromosome will also be proceed.
+#' @param snpminfactor Numeric. Multiplier on \code{snpmin}: a bin/segment needs \code{snpminfactor * snpmin} informative SNPs to count as reliable. Default 2.
+#' @param mergeaiminweight Numeric. "merge" mode: segments with main MAF-cluster weight at or below this are merged. Default 0.2.
+#' @param gmmmaxg,gmmmergethreshold,gmmminn Gaussian-mixture settings for MAF estimation (max components 5, merge adjacent means within 0.02, min 3 values).
+#' @param cbsmaflow Numeric. CBS post-merge: bins with MAF below this are cross-checked against the raw BAF peak. Default 0.1.
+#' @param cbspeakdiff Numeric. CBS post-merge: MAF vs BAF-peak-derived MAF difference above which the MAF is set to NA. Default 0.15.
+#' @param cbsmergemafdiff Numeric. CBS post-merge: adjacent segments with MAF difference at or below this are merged. Default 0.03.
+#' @param cbsminsize Numeric. CBS post-merge: segments of this size (bp) or smaller are merged into a neighbour. Default 1e6.
+#' @param cbsminbins Integer. CBS post-merge: segments with fewer bins than this are merged. Default 5.
+#' @param cbssmallbins,cbssmallweight Integer/numeric. CBS post-merge: segments with at most \code{cbssmallbins} (6) bins and main-cluster weight below \code{cbssmallweight} (0.6) are merged.
+#' @param cbssmoothregion Integer. \code{smooth.CNA} smooth.region. Default 5.
+#' @param cbsminwidth Integer. \code{DNAcopy::segment} min.width. Default 3.
+#' @param cbsminbinsforsmooth Integer. Smoothing is applied only if at least this many bins exist. Default 3.
+#' @param cbslowprobeweight Numeric. CBS weight of bins with fewer than \code{snpminfactor * snpmin} SNPs (others get 1). Default 0.5.
+#' @param balancemaflow,balancepeaklow,balancepeakhigh,balancepeakdiff,peakshiftmaf,peakshift,refineagreement,refinedisagreement,balancedmafmin,baflower,bafupper,bafminn,bafnresample,bafseed
+#'   PoN-based MAF refinement settings, see \code{RunAIsegmentation}.
+#' @param covmad_cutoff,sampletype Currently unused.
 #'
 #' @return A data frame with the refined segment(s), including updated breakpoints, MAF metrics, and a \code{BreakpointSource} column indicating whether breakpoints were post-processed or from GATK.
 #'
@@ -944,7 +978,20 @@ SearchBreakpoint <- function(seg_row, maf, pon_ref, gender, out_dir, prefix,
                              segmethod,
                              cbssmooth,
                              covmad_cutoff,
-                             sampletype ){
+                             sampletype,
+                             snpminfactor = 2,
+                             mergeaiminweight = 0.2,
+                             gmmmaxg = 5, gmmmergethreshold = 0.02, gmmminn = 3,
+                             cbsmaflow = 0.1, cbspeakdiff = 0.15, cbsmergemafdiff = 0.03,
+                             cbsminsize = 1000000, cbsminbins = 5,
+                             cbssmallbins = 6, cbssmallweight = 0.6,
+                             cbssmoothregion = 5, cbsminwidth = 3, cbsminbinsforsmooth = 3,
+                             cbslowprobeweight = 0.5,
+                             balancemaflow = 0.35, balancepeaklow = 0.43, balancepeakhigh = 0.55,
+                             balancepeakdiff = 0.05, peakshiftmaf = 0.44, peakshift = 0.01,
+                             refineagreement = 0.05, refinedisagreement = 0.1, balancedmafmin = 0.45,
+                             baflower = 0.15, bafupper = 0.85, bafminn = 10L,
+                             bafnresample = 100L, bafseed = 1L ){
   mergecbs <- function(tmp_seg) {
 
     tmp_seg <- tmp_seg %>%
@@ -959,8 +1006,8 @@ SearchBreakpoint <- function(seg_row, maf, pon_ref, gender, out_dir, prefix,
         baf_count_check = length(baf_values_check),
 
         check_baf_mean = if (
-          gmm_mean < 0.1 &&
-          baf_count_check >= 2 * snpmin
+          gmm_mean < cbsmaflow &&
+          baf_count_check >= snpminfactor * snpmin
         ) {
           tmp_peak <- find_peaks(baf_values_check)
           tmp_peak$peak_mean[which.max(tmp_peak$proportion)]
@@ -975,12 +1022,12 @@ SearchBreakpoint <- function(seg_row, maf, pon_ref, gender, out_dir, prefix,
         gmm_check = dplyr::case_when(
           is.na(gmm_mean) ~ "NA",
 
-          gmm_mean < 0.1 &
-            baf_count_check < 2 * snpmin ~ "FAILED",
+          gmm_mean < cbsmaflow &
+            baf_count_check < snpminfactor * snpmin ~ "FAILED",
 
-          gmm_mean >= 0.1 ~ "PASS",
+          gmm_mean >= cbsmaflow ~ "PASS",
 
-          gmm_peak_diff > 0.15 ~ "FAILED",
+          gmm_peak_diff > cbspeakdiff ~ "FAILED",
 
           TRUE ~ "PASS"
         ),
@@ -1018,11 +1065,11 @@ SearchBreakpoint <- function(seg_row, maf, pon_ref, gender, out_dir, prefix,
 
         if (
           gmm_na ||
-          min(cur_row$size, next_row$size) <= 1000000 ||
-          seg_diff <= 0.03 ||
-          small_row$n_bins < 5 ||
-          (small_row$n_bins <= 6 &&
-           small_row$gmm_weight < 0.6)
+          min(cur_row$size, next_row$size) <= cbsminsize ||
+          seg_diff <= cbsmergemafdiff ||
+          small_row$n_bins < cbsminbins ||
+          (small_row$n_bins <= cbssmallbins &&
+           small_row$gmm_weight < cbssmallweight)
         ){
           maf_values <- c(as.numeric( unlist(strsplit(cur_row$each_maf, ";")) ),
                           as.numeric( unlist(strsplit(next_row$each_maf, ";")) ) )
@@ -1035,7 +1082,8 @@ SearchBreakpoint <- function(seg_row, maf, pon_ref, gender, out_dir, prefix,
             size = abs(next_row$End - cur_row$Start) + 1,
             n_bins = cur_row$n_bins + next_row$n_bins ) %>%
           dplyr::mutate(
-            Estimated_maf = list(EstimateMAFbyGMM(maf_values = maf_values))
+            Estimated_maf = list(EstimateMAFbyGMM(maf_values = maf_values, gmmmaxg = gmmmaxg,
+                                                gmmmergethreshold = gmmmergethreshold, gmmminn = gmmminn))
           ) %>%
           tidyr::unnest_wider(col = Estimated_maf) %>%
           dplyr::mutate(
@@ -1086,7 +1134,10 @@ if( seg_row$Chromosome != "Y" || ( seg_row$Chromosome != "X" && gender != "male"
                           snpnum = snpnum,
                           maxbinsize = maxbinsize,
                           minbinsize = minbinsize,
-                          minsnpcov = minsnpcov)
+                          minsnpcov = minsnpcov,
+                          gmmmaxg = gmmmaxg,
+                          gmmmergethreshold = gmmmergethreshold,
+                          gmmminn = gmmminn)
     max_nonzero_n <- max(binned_data$nonzero_count,na.rm = T)
 
 
@@ -1094,11 +1145,15 @@ if( seg_row$Chromosome != "Y" || ( seg_row$Chromosome != "X" && gender != "male"
 
       for ( min_prob in c(0: min( snpmin, max_nonzero_n - 1 ) ) ){
         binned_data <- binned_data %>% dplyr::filter(nonzero_count >= min_prob )
-        binned_data <- CallMerge(data = binned_data, AIorSeg = "AI", mergeai = mergeai, snpmin = snpmin, tmp_maf = tmp_maf)
+        binned_data <- CallMerge(data = binned_data, AIorSeg = "AI", mergeai = mergeai, snpmin = snpmin, tmp_maf = tmp_maf,
+                                 mergeaiminweight = mergeaiminweight, snpminfactor = snpminfactor,
+                                 gmmmaxg = gmmmaxg, gmmmergethreshold = gmmmergethreshold, gmmminn = gmmminn)
       }
       binned_data <- binned_data %>% dplyr::filter( End - Start >= 2*minbinsize)
       if( nrow(binned_data) > 0 ){
-        merge_ai <- CallMerge(data = binned_data, AIorSeg = "AI", mergeai= mergeai, snpmin = snpmin, tmp_maf = tmp_maf)
+        merge_ai <- CallMerge(data = binned_data, AIorSeg = "AI", mergeai= mergeai, snpmin = snpmin, tmp_maf = tmp_maf,
+                              mergeaiminweight = mergeaiminweight, snpminfactor = snpminfactor,
+                              gmmmaxg = gmmmaxg, gmmmergethreshold = gmmmergethreshold, gmmminn = gmmminn)
         merge_ai <- merge_ai %>%
           dplyr::select(-bin) %>%
           dplyr::mutate(size = End - Start)
@@ -1138,7 +1193,7 @@ if( seg_row$Chromosome != "Y" || ( seg_row$Chromosome != "X" && gender != "male"
         maploc = binned_data$Start,    # or bin center if you prefer
         maf = binned_data$gmm_mean,
         weights = ifelse(
-          binned_data$nonzero_count >= 2 * snpmin, 1, 0.5
+          binned_data$nonzero_count >= snpminfactor * snpmin, 1, cbslowprobeweight
           )
         )
 
@@ -1150,12 +1205,12 @@ if( seg_row$Chromosome != "Y" || ( seg_row$Chromosome != "X" && gender != "male"
         data.type = "logratio"
       )
 
-        if( nrow(maf_seg_data) >= 3 && cbssmooth == "yes" ){
-          maf_CNA_smoothed <- DNAcopy::smooth.CNA(maf_CNA, smooth.region = 5)
-          maf_cbs <- DNAcopy::segment(maf_CNA_smoothed, weights = maf_seg_data$weights, min.width = 3,verbose = 1)
+        if( nrow(maf_seg_data) >= cbsminbinsforsmooth && cbssmooth == "yes" ){
+          maf_CNA_smoothed <- DNAcopy::smooth.CNA(maf_CNA, smooth.region = cbssmoothregion)
+          maf_cbs <- DNAcopy::segment(maf_CNA_smoothed, weights = maf_seg_data$weights, min.width = cbsminwidth,verbose = 1)
         }else{
 
-          maf_cbs <- DNAcopy::segment(maf_CNA, weights = maf_seg_data$weights, min.width = 3,verbose = 1)
+          maf_cbs <- DNAcopy::segment(maf_CNA, weights = maf_seg_data$weights, min.width = cbsminwidth,verbose = 1)
         }
 
 
@@ -1190,7 +1245,8 @@ if( seg_row$Chromosome != "Y" || ( seg_row$Chromosome != "X" && gender != "male"
           End = max(End),
           size = max(End) - min( Start),
           n_bins = n(),
-          Estimated_maf = list(EstimateMAFbyGMM(maf_values = as.numeric( unlist(strsplit(each_maf, ";")) ))),
+          Estimated_maf = list(EstimateMAFbyGMM(maf_values = as.numeric( unlist(strsplit(each_maf, ";")) ),
+                                              gmmmaxg = gmmmaxg, gmmmergethreshold = gmmmergethreshold, gmmminn = gmmminn)),
           nonzero_count = sum(nonzero_count),
           each_maf = paste(  as.numeric( unlist(strsplit(each_maf,";")) ) , collapse = ";"),
           each_baf = paste(  as.numeric( unlist(strsplit(each_baf,";")) ) , collapse = ";")
@@ -1225,7 +1281,12 @@ if( seg_row$Chromosome != "Y" || ( seg_row$Chromosome != "X" && gender != "male"
     }
 
 
-  tmp_seg<- RefineMAF( tmp_seg, pon_ref, tmp_maf, out_dir, prefix, bafminproportion =  bafminproportion , bafminseparationsd = bafminseparationsd)
+  tmp_seg<- RefineMAF( tmp_seg, pon_ref, tmp_maf, out_dir, prefix, bafminproportion =  bafminproportion , bafminseparationsd = bafminseparationsd,
+                       balancemaflow = balancemaflow, balancepeaklow = balancepeaklow, balancepeakhigh = balancepeakhigh,
+                       balancepeakdiff = balancepeakdiff, peakshiftmaf = peakshiftmaf, peakshift = peakshift,
+                       refineagreement = refineagreement, refinedisagreement = refinedisagreement,
+                       balancedmafmin = balancedmafmin, baflower = baflower, bafupper = bafupper,
+                       bafminn = bafminn, bafnresample = bafnresample, bafseed = bafseed)
     }else{ tmp_seg$gmm_mean_corr <- NA
           tmp_seg$balance_tag <- NA
   }
@@ -1258,8 +1319,9 @@ if( seg_row$Chromosome != "Y" || ( seg_row$Chromosome != "X" && gender != "male"
 #' @param covmadcutoff1 Numeric. Over this value will directly Fail qc.
 #' @param covmadcutoff2 Numeric. Over this value, but lower than covmadcutoff1, if multiple peaks will fail the qc.
 #' @param mafqcweightcutoff Numeric. Minimum SNP proportion in the main MAF peak
-#'   required to pass MAF QC. Values below this cutoff fail QC. Default is 0.4.
+#'   required to pass MAF QC. Values below this cutoff fail QC. Default is 0.35 in \code{RunAIsegmentation}.
 #' @param gender Character, "male" or "female".
+#' @param snpminfactor Numeric. Segment needs at least \code{snpminfactor * snpmin} MAF probes. Default 2.
 #' @return Character. "PASS" if the segment passes quality checks, "FAILED" otherwise.
 #'
 #' @examples
@@ -1270,7 +1332,7 @@ if( seg_row$Chromosome != "Y" || ( seg_row$Chromosome != "X" && gender != "male"
 AddQualTag <- function(Chromosome, MAF, MAF_gmm_weight, MAF_Probes, MAF_gmm_G,
                        snpmin, balance_tag, cov_mad, cov_peak_count,
                        covmadcutoff1, covmadcutoff2, mafqcweightcutoff,
-                       gender){
+                       gender, snpminfactor = 2){
 
   ## MAF quality tag
   balance_tag <- tolower(trimws(as.character(balance_tag)))
@@ -1287,7 +1349,7 @@ AddQualTag <- function(Chromosome, MAF, MAF_gmm_weight, MAF_Probes, MAF_gmm_G,
     !is.na(MAF)
   ) {
 
-    if (MAF_Probes >= 2 * snpmin && MAF_gmm_weight >= mafqcweightcutoff) {
+    if (MAF_Probes >= snpminfactor * snpmin && MAF_gmm_weight >= mafqcweightcutoff) {
 
 #     if (balance_tag == "balanced") {
 #
@@ -1523,6 +1585,14 @@ PlotBAF <- function( seg_corr, out_dir, prefix ){
 #' @return peak values and weights
 find_peaks <- function(values, min_valley_drop = 0 ){
   baf <- values
+  # Guard: density() needs >= 2 points (e.g. 1-probe GATK segments)
+  finite_values <- values[is.finite(values)]
+  if (length(finite_values) < 2) {
+    if (length(finite_values) == 0) {
+      return(data.frame(peak_mean = numeric(0), proportion = numeric(0)))
+    }
+    return(data.frame(peak_mean = mean(finite_values), proportion = 1))
+  }
   # Estimate density
   dens <- density(baf, bw = "nrd0")  # 'bw' can be tuned
 
@@ -1591,6 +1661,15 @@ find_peaks <- function(values, min_valley_drop = 0 ){
 #' @param bafminproportion Minimum proportion of SNPs required for a BAF peak
 #'   to be retained for MAF estimation; smaller peaks are excluded.
 #' @param bafminseparationsd Minimum peak separation in units of fitted SD.
+#' @param balancemaflow Numeric. Segments with MAF below this are "imbalanced" outright; at or above it (and < 0.5) the KDE balance test runs; the raw-BAF estimator runs when MAF > this. Default 0.35.
+#' @param balancepeaklow,balancepeakhigh Numeric. A single KDE BAF peak inside [0.43, 0.55] means "balanced".
+#' @param balancepeakdiff Numeric. Two KDE peaks closer than this (0.05) means "balanced".
+#' @param peakshiftmaf,peakshift Numeric. If the dominant tumor KDE peak MAF is at least \code{peakshiftmaf} (0.44) it is increased by \code{peakshift} (0.01), capped at 0.5.
+#' @param refineagreement Numeric. If GMM MAF and BAF-model MAF differ by at most this (0.05) the BAF-model MAF is used.
+#' @param refinedisagreement Numeric. If the KDE peak MAF differs from the GMM MAF by at least this (0.1) the GMM MAF is kept.
+#' @param balancedmafmin Numeric. Balanced segments with final MAF at or above this (0.45) are set to 0.5.
+#' @param baflower,bafupper Numeric. BAF window used for the BAF mixture model and KDE peaks (0.15, 0.85).
+#' @param bafminn,bafnresample,bafseed Integer. Minimum BAF count (10), matched-subsampling iterations (100) and RNG seed (1) of \code{EstimateMAFfromBAF}.
 #'
 #' @return A data frame with bias-corrected MAF values for each segment. The \code{MAF} column is updated with the corrected value, and columns \code{gmm_mean_corr}, \code{each_mafs}, and \code{pon_mafs} are removed.
 #'
@@ -1602,7 +1681,12 @@ find_peaks <- function(values, min_valley_drop = 0 ){
 #' @noRd
 RefineMAF <- function( tmp_seg, pon_ref, tmp_maf, out_dir, prefix,
                        bafminproportion,
-                       bafminseparationsd){
+                       bafminseparationsd,
+                       balancemaflow = 0.35, balancepeaklow = 0.43, balancepeakhigh = 0.55,
+                       balancepeakdiff = 0.05, peakshiftmaf = 0.44, peakshift = 0.01,
+                       refineagreement = 0.05, refinedisagreement = 0.1, balancedmafmin = 0.45,
+                       baflower = 0.15, bafupper = 0.85, bafminn = 10L,
+                       bafnresample = 100L, bafseed = 1L){
   #logit  <- function(p) qlogis(pmin(pmax(p, 1e-6), 1 - 1e-6))
   #ilogit <- function(x) plogis(x)
   extract_BAF <- function( tmp_maf, Start, End){
@@ -1619,14 +1703,14 @@ RefineMAF <- function( tmp_seg, pon_ref, tmp_maf, out_dir, prefix,
     kde_re <- find_peaks(tumor_bafs,min_valley_drop = 0)
     kde_re <- kde_re %>% dplyr::filter( proportion >= bafminproportion)
     if(nrow(kde_re) == 1){
-      if(  kde_re$peak_mean[1] <= 0.55 && kde_re$peak_mean[1] >= 0.43 ){ balance <- "balanced"
+      if(  kde_re$peak_mean[1] <= balancepeakhigh && kde_re$peak_mean[1] >= balancepeaklow ){ balance <- "balanced"
       }else{
         balance <- "imbalanced" ## broad peak
       }
     }else{
       kde_re <- kde_re %>% arrange( desc(proportion))
       peak_diff <- abs(kde_re$peak_mean[1] - kde_re$peak_mean[2])
-      if( peak_diff <= 0.05 ){
+      if( peak_diff <= balancepeakdiff ){
         balance <- "balanced"
       }else{
         balance <- "imbalanced"
@@ -1642,9 +1726,9 @@ RefineMAF <- function( tmp_seg, pon_ref, tmp_maf, out_dir, prefix,
     tumor_bafs <- tumor_bafs[!is.na(tumor_bafs)]
     ## BAF balance test by KDE if the peak diff is smaller than 0.1 then will be balanced otherwise imbalanced.
     if( !is.na(gmm_mean) ){
-      if(gmm_mean >= 0.35 && gmm_mean < 0.5 ){
+      if(gmm_mean >= balancemaflow && gmm_mean < 0.5 ){
         balanced_round1 <- test_balance_KDE( tumor_bafs, bafminproportion )
-      }else if( gmm_mean < 0.35 ){
+      }else if( gmm_mean < balancemaflow ){
         balanced_round1 <- "imbalanced"
       }else if( gmm_mean == 0.5){
         balanced_round1 <- "balanced"
@@ -1659,19 +1743,19 @@ RefineMAF <- function( tmp_seg, pon_ref, tmp_maf, out_dir, prefix,
     # GMM estimate is in the difficult near-balanced region. gmm_mean >= 0.35
     # ============================================================
 
-    if ( is.finite(gmm_mean) && gmm_mean > 0.35) {
+    if ( is.finite(gmm_mean) && gmm_mean > balancemaflow) {
       baf_estimate <-
         EstimateMAFfromBAF(
           tumor_bafs = tumor_bafs,
           normal_bafs = pon_bafs,
-          baf_lower = 0.15,
-          baf_upper = 0.85,
-          min_n = 10L,
-          n_resample = 100L,
+          baf_lower = baflower,
+          baf_upper = bafupper,
+          min_n = bafminn,
+          n_resample = bafnresample,
           #normal_bic_quantile = 0.6,
           bafminproportion = bafminproportion,
           bafminseparationsd = bafminseparationsd,
-          seed = 1L
+          seed = bafseed
         )
     if (is.na(baf_estimate["baf_peak1"]) && is.na(baf_estimate["baf_peak2"]) ){
       balanced_round2 <- NA
@@ -1684,13 +1768,13 @@ RefineMAF <- function( tmp_seg, pon_ref, tmp_maf, out_dir, prefix,
       #final_baf <- baf_estimate["baf_maf"]
       tumor_bafs <- tumor_bafs[
         !is.na(tumor_bafs) &
-          tumor_bafs >= 0.15 &
-          tumor_bafs <= 0.85
+          tumor_bafs >= baflower &
+          tumor_bafs <= bafupper
       ]
       pon_bafs <- pon_bafs[
         !is.na(pon_bafs) &
-          pon_bafs >= 0.15 &
-          pon_bafs <= 0.85
+          pon_bafs >= baflower &
+          pon_bafs <= bafupper
       ]
 
     baf_df <- find_peaks( tumor_bafs )
@@ -1701,9 +1785,9 @@ RefineMAF <- function( tmp_seg, pon_ref, tmp_maf, out_dir, prefix,
     baf_normal_df <- baf_normal_df %>% dplyr::arrange( -proportion )
     normal_peak_maf <- as.numeric( baf_normal_df$peak_mean[1] )
 
-    if (tumor_peak_maf >= 0.44) {
+    if (tumor_peak_maf >= peakshiftmaf) {
       tumor_peak_maf <- min(
-        tumor_peak_maf + 0.01,
+        tumor_peak_maf + peakshift,
         0.5
       )
     }
@@ -1716,16 +1800,16 @@ RefineMAF <- function( tmp_seg, pon_ref, tmp_maf, out_dir, prefix,
       balance_tag <- balanced_round1
     }
 
-    if( abs(gmm_mean - baf_estimate["baf_maf"]) <= 0.05 ||
+    if( abs(gmm_mean - baf_estimate["baf_maf"]) <= refineagreement ||
         (balanced_round1== "balanced" && balanced_round2== "balanced") ||
         (balanced_round1== "imbalanced" && balanced_round2== "imbalanced")){
       final_baf <- baf_estimate["baf_maf"]
     }else{
       final_baf <- tumor_peak_maf
-      if( abs(gmm_mean - tumor_peak_maf) >= 0.1){ final_baf <- gmm_mean} }
+      if( abs(gmm_mean - tumor_peak_maf) >= refinedisagreement){ final_baf <- gmm_mean} }
 
 
-    if( balance_tag == "balanced" && final_baf >= 0.45) { final_baf <- 0.5 }
+    if( balance_tag == "balanced" && final_baf >= balancedmafmin) { final_baf <- 0.5 }
 
     return( list(gmm_mean_corr = final_baf, balance_tag = balance_tag) )
       } else{

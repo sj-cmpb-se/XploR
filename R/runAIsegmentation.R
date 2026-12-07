@@ -17,10 +17,41 @@
 #' @param bafminproportion Minimum proportion of SNPs required for a BAF peak
 #'   to be retained for MAF estimation; smaller peaks are excluded. default is 0.3
 #' @param bafminseparationsd Minimum peak separation in units of fitted SD. Default 1.1.
-#' @param covmadcutoff1 Numeric. Over this value will directly Fail qc. default is 0.6
-#' @param covmadcutoff2 Numeric. Over this value, but lower than covmadcutoff1, if multiple peaks will fail the qc. default is 0.3
+#' @param covmadcutoff1 Numeric. Coverage MAD above this value directly fails QC. Default \code{NULL}: resolved from \code{sampletype} (ff 0.8, ffpe 1.0).
+#' @param covmadcutoff2 Numeric. Coverage MAD above this value (but below covmadcutoff1) with multiple coverage peaks fails QC. Default \code{NULL}: resolved from \code{sampletype} (ff 0.3, ffpe 0.35).
 #' @param mafqcweightcutoff Numeric. Minimum SNP proportion in the main MAF peak
 #'   required to pass MAF QC. Values below this cutoff fail QC. Default is 0.35.
+#' @param genderratio Numeric. Male if X baseline coverage <= autosome baseline / genderratio. Default 1.5.
+#' @param genderminprobes Integer. Minimum probes of autosomal GATK segments used for the autosome baseline. Default 500.
+#' @param mergesizesteps Numeric vector. Initial minimum-size filters (bp) of the GATK segment merge ladder. Default c(1000, 10000, 50000).
+#' @param mergecovstep Numeric. Step (bp) of the further ladder 'mergecovstep, 2*mergecovstep, ... mergecovminsize'; also the lower limit of mergecovminsize. Default 100000.
+#' @param snpminfactor Numeric. A segment needs at least \code{snpminfactor * snpmin} informative SNPs to be reliable (merge decisions, CBS weights, MAF QC). Default 2.
+#' @param mergeaiminweight Numeric. "merge" mode: segments whose main MAF-cluster weight is at or below this are merged. Default 0.2.
+#' @param gmmmaxg Integer. Maximum number of mixture components for the MAF Gaussian mixture. Default 5.
+#' @param gmmmergethreshold Numeric. Mixture components with means closer than this are merged. Default 0.02.
+#' @param gmmminn Integer. Minimum MAF values to fit a mixture (otherwise the mean). Default 3.
+#' @param cbsmaflow Numeric. CBS post-merge: MAF below this is cross-checked against the raw BAF peak. Default 0.1.
+#' @param cbspeakdiff Numeric. CBS post-merge: MAF vs BAF-peak MAF difference above this invalidates the MAF. Default 0.15.
+#' @param cbsmergemafdiff Numeric. CBS post-merge: adjacent segments with MAF difference <= this are merged. Default 0.03.
+#' @param cbsminsize Numeric. CBS post-merge: segments <= this size (bp) are merged into a neighbour. Default 1000000.
+#' @param cbsminbins Integer. CBS post-merge: segments with fewer bins are merged. Default 5.
+#' @param cbssmallbins Integer. Segments with <= this many bins ... Default 6.
+#' @param cbssmallweight Numeric. ... and main-cluster weight < this are merged. Default 0.6.
+#' @param cbssmoothregion Integer. \code{DNAcopy::smooth.CNA} smooth.region. Default 5.
+#' @param cbsminwidth Integer. \code{DNAcopy::segment} min.width. Default 3.
+#' @param cbsminbinsforsmooth Integer. Minimum number of bins for smoothing to be applied. Default 3.
+#' @param cbslowprobeweight Numeric. CBS weight of bins with fewer than \code{snpminfactor * snpmin} SNPs. Default 0.5.
+#' @param balancemaflow Numeric. PoN MAF refinement: MAF < this is imbalanced; MAF >= this is tested for balance. Default 0.35.
+#' @param balancepeaklow,balancepeakhigh Numeric. A single BAF KDE peak within [low, high] is balanced. Defaults 0.43, 0.55.
+#' @param balancepeakdiff Numeric. Two KDE peaks closer than this are balanced. Default 0.05.
+#' @param peakshiftmaf,peakshift Numeric. Dominant KDE-peak MAF >= peakshiftmaf is shifted up by peakshift. Defaults 0.44, 0.01.
+#' @param refineagreement Numeric. GMM and BAF-model MAF within this difference: use BAF-model MAF. Default 0.05.
+#' @param refinedisagreement Numeric. KDE-peak and GMM MAF differ by >= this: keep GMM MAF. Default 0.1.
+#' @param balancedmafmin Numeric. Balanced segments with MAF >= this are set to 0.5. Default 0.45.
+#' @param baflower,bafupper Numeric. BAF window used by the BAF mixture model and KDE. Defaults 0.15, 0.85.
+#' @param bafminn Integer. Minimum number of BAF values for the BAF mixture model. Default 10.
+#' @param bafnresample Integer. Matched tumor/normal subsampling iterations for the BIC cutoff. Default 100.
+#' @param bafseed Integer. RNG seed for the subsampling. Default 1.
 #' @param mergeai Numeric, MAF difference threshold for merging segments (default: 0.05).
 #' @param mergecov Numeric, CNV difference threshold for merging segments (default: 0.05).
 #' @param snpmin Numeric, minimum SNPs for MAF segmentation (default: 4).
@@ -59,14 +90,57 @@ RunAIsegmentation <- function(
     maxbinsize = 1000000,
     minbinsize = 500000,
     mafqcweightcutoff = 0.35,
-    covmadcutoff1 = 0.6,
-    covmadcutoff2 = 0.3,
+    covmadcutoff1 = NULL,
+    covmadcutoff2 = NULL,
     aitype="gatk",
     segmethod = "cbs",
-    cbssmooth = "yes"
-
-
+    cbssmooth = "yes",
+    genderratio = 1.5,
+    genderminprobes = 500,
+    mergesizesteps = c(1000, 10000, 50000),
+    mergecovstep = 100000,
+    snpminfactor = 2,
+    mergeaiminweight = 0.2,
+    gmmmaxg = 5,
+    gmmmergethreshold = 0.02,
+    gmmminn = 3,
+    cbsmaflow = 0.1,
+    cbspeakdiff = 0.15,
+    cbsmergemafdiff = 0.03,
+    cbsminsize = 1000000,
+    cbsminbins = 5,
+    cbssmallbins = 6,
+    cbssmallweight = 0.6,
+    cbssmoothregion = 5,
+    cbsminwidth = 3,
+    cbsminbinsforsmooth = 3,
+    cbslowprobeweight = 0.5,
+    balancemaflow = 0.35,
+    balancepeaklow = 0.43,
+    balancepeakhigh = 0.55,
+    balancepeakdiff = 0.05,
+    peakshiftmaf = 0.44,
+    peakshift = 0.01,
+    refineagreement = 0.05,
+    refinedisagreement = 0.1,
+    balancedmafmin = 0.45,
+    baflower = 0.15,
+    bafupper = 0.85,
+    bafminn = 10L,
+    bafnresample = 100L,
+    bafseed = 1L
 ) {
+  # Resolve sample-type specific coverage MAD QC cutoffs (production values)
+  sampletype <- tolower(as.character(sampletype))
+  if (!sampletype %in% c("ff", "ffpe")) {
+    stop("sampletype must be 'ff' or 'ffpe', got: ", sampletype)
+  }
+  default_madcut <- list(ff = c(0.8, 0.3), ffpe = c(1.0, 0.35))[[sampletype]]
+  if (is.null(covmadcutoff1)) covmadcutoff1 <- default_madcut[1]
+  if (is.null(covmadcutoff2)) covmadcutoff2 <- default_madcut[2]
+  covmadcutoff1 <- as.numeric(covmadcutoff1)
+  covmadcutoff2 <- as.numeric(covmadcutoff2)
+
   print("Start to run combined segmentation. Parameters are:")
   print(paste0("GATK Count file is: ", cov) )
   print(paste0("GATK CR file is: ", cr) )
@@ -118,7 +192,9 @@ RunAIsegmentation <- function(
                         gender = gender,
                         covminvalleydrop = covminvalleydrop,
                         covminproportion = covminproportion,
-                        covminpeakdiff = covminpeakdiff)
+                        covminpeakdiff = covminpeakdiff,
+                        genderratio = genderratio,
+                        genderminprobes = genderminprobes)
   gender <- as.character(seg_df$pipeline_gender[1])
 
   # Read BAF file eg. GATK
@@ -130,8 +206,8 @@ RunAIsegmentation <- function(
   merge_seg <- seg_df
 
   # Step 2: Merge GATK segments by size
-  if ( mergecovminsize < 1e+05) mergecovminsize <- 1e+05
-  for (minsize in c(1000, 10000, 50000, seq(from = 100000, to = as.numeric(mergecovminsize), by = 100000))) {
+  if ( mergecovminsize < mergecovstep) mergecovminsize <- mergecovstep
+  for (minsize in c(mergesizesteps, seq(from = mergecovstep, to = as.numeric(mergecovminsize), by = mergecovstep))) {
     merge_seg <- merge_seg %>%
       dplyr::ungroup() %>%
       dplyr::filter(size >= minsize | Chromosome %in% c("X", "Y"))
@@ -143,6 +219,12 @@ RunAIsegmentation <- function(
 
   ## Load AI PON file generated by PONAIprocess() function. It will load pon_ref and the theta_fit object
   load(ai_pon)
+  if (!exists("pon_ref") || !exists("theta_fit") ||
+      !all(c("pon_bafs", "pon_mafs") %in% colnames(pon_ref))) {
+    stop("The allelic PoN '", ai_pon, "' is not in the current XploR format ",
+         "(needs 'pon_ref' with columns pon_bafs/pon_mafs and 'theta_fit'). ",
+         "Please rebuild it with PONAIprocess().")
+  }
 ## seg_method "merge" and "cbs"
   # Step 4: Search for breakpoints in each segment
   combindAIseg <- lapply(seq_len(nrow(merge_seg)), function(x) {
@@ -162,7 +244,21 @@ RunAIsegmentation <- function(
                      bafminseparationsd = bafminseparationsd,
                      gender = gender,
                      out_dir = out_dir,
-                     prefix = prefix)
+                     prefix = prefix,
+                     snpminfactor = snpminfactor,
+                     mergeaiminweight = mergeaiminweight,
+                     gmmmaxg = gmmmaxg, gmmmergethreshold = gmmmergethreshold, gmmminn = gmmminn,
+                     cbsmaflow = cbsmaflow, cbspeakdiff = cbspeakdiff, cbsmergemafdiff = cbsmergemafdiff,
+                     cbsminsize = cbsminsize, cbsminbins = cbsminbins,
+                     cbssmallbins = cbssmallbins, cbssmallweight = cbssmallweight,
+                     cbssmoothregion = cbssmoothregion, cbsminwidth = cbsminwidth,
+                     cbsminbinsforsmooth = cbsminbinsforsmooth, cbslowprobeweight = cbslowprobeweight,
+                     balancemaflow = balancemaflow, balancepeaklow = balancepeaklow,
+                     balancepeakhigh = balancepeakhigh, balancepeakdiff = balancepeakdiff,
+                     peakshiftmaf = peakshiftmaf, peakshift = peakshift,
+                     refineagreement = refineagreement, refinedisagreement = refinedisagreement,
+                     balancedmafmin = balancedmafmin, baflower = baflower, bafupper = bafupper,
+                     bafminn = bafminn, bafnresample = bafnresample, bafseed = bafseed)
   })
   combined_result <- do.call(rbind, combindAIseg)
 
@@ -198,7 +294,8 @@ RunAIsegmentation <- function(
       covmadcutoff1 = covmadcutoff1,
       covmadcutoff2 = covmadcutoff2,
       mafqcweightcutoff = mafqcweightcutoff,
-      gender = gender
+      gender = gender,
+      snpminfactor = snpminfactor
     ))
 
   # Step 7: Write output

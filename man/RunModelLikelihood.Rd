@@ -18,6 +18,40 @@ RunModelLikelihood(
   callcov = 0.3,
   thread = 4,
   XploR_path = NULL,
+  sfmin = 0.3,
+  sfmax = 3,
+  sflength = 55,
+  puritymin = 0.1,
+  puritymax = 1,
+  puritylength = 30,
+  ccfmin = 0.2,
+  ccfmax = 1,
+  maxcn = 10,
+  diploidccfcut = 0.1,
+  maxccf = 1.3,
+  subclonalccfmin = 0.3,
+  subclonalccfmax = 1,
+  maxccfmaf = 1.3,
+  bio_diff = NULL,
+  modelsourcesize = 1e+07,
+  modelsourcemaf = 0.43,
+  modelsourcecov = 0.2,
+  covpuritystep = 0.02,
+  covminsm = 0.1,
+  covminsize = 1e+07,
+  covpuritytol = 0.015,
+  callcovcutoff = 0.3,
+  callaicutoff = 0.3,
+  minsnpcallaicutoff = 10,
+  tier1foldmin = 3,
+  tier1foldmax = 15,
+  tier1size = 50,
+  minmodels = 3,
+  minpuritymaf = 0.4,
+  minpuritymargin = 0.05,
+  minclustermodels = 3,
+  likelihoodclustermax = 5,
+  callthresholds = CallThresholds(),
   ...
 )
 }
@@ -30,9 +64,71 @@ RunModelLikelihood(
 
 \item{gender}{Sample gender ("male" or "female").}
 
-\item{modelminprobes, }{modelminAIsize, callcov, thread, callcovcutoff, callaicutoff, minsnpcallaicutoff Numeric parameters for the workflow (see script RunCallikelihood for details).}
+\item{lambda}{Numeric. Decay rate of the exponential parsimony prior over allele combinations (default: 1).}
 
-\item{XploR_path, }{Path of XploR package, if don't want to install.}
+\item{gamma}{Numeric. Weight of the log prior in the combined likelihood (default: 1).}
+
+\item{epsilon}{Numeric. Small constant added to the beta-distribution parameters for numerical stability (default: 0.01).}
+
+\item{modelminprobes}{Integer. Minimum number of MAF probes for a segment to be used in model selection (default: 20).}
+
+\item{modelminAIsize}{Numeric. Minimum segment size (bp) for a segment to be used in model selection (default: 5e6).}
+
+\item{minsf}{Numeric. Minimum diploid coverage scale factor (mu) retained among Tier 1 models (default: 0.4).}
+
+\item{callcov}{Numeric. Subclonal/coverage-discordance calling cutoff on copy-number fraction (default: 0.3).}
+
+\item{thread}{Integer. Number of parallel workers (default: 4).}
+
+\item{XploR_path}{Path of XploR package, if don't want to install.}
+
+\item{sfmin, sfmax, sflength}{Numeric/integer. Grid of diploid coverage scale factors (mu): \code{round(seq(sfmin, sfmax, length.out = sflength), 3)} (defaults 0.3, 3, 55).}
+
+\item{puritymin, puritymax, puritylength}{Numeric/integer. Grid of tumor purities (rho): \code{round(seq(puritymin, puritymax, length.out = puritylength), 3)} (defaults 0.1, 1, 30).}
+
+\item{ccfmin, ccfmax}{Numeric. Cancer-cell-fraction bounds used to derive the candidate tumor copy-number range for each segment (defaults 0.2, 1).}
+
+\item{maxcn}{Integer. Maximum tumor total copy number considered (default: 10).}
+
+\item{diploidccfcut}{Numeric. Copy-neutral alternatives with computed ccf below this value get ccf = 1 (default: 0.1).}
+
+\item{maxccf}{Numeric. Allele combinations with ccf above this value are discarded (default: 1.3).}
+
+\item{subclonalccfmin, subclonalccfmax}{Numeric. ccf window in which a second-ranked combination can replace a diploid first call as a subclonal event (defaults 0.3, 1).}
+
+\item{maxccfmaf}{Numeric. If the top call's MAF-derived ccf is >= this value the second-ranked call is used (default: 1.3).}
+
+\item{bio_diff}{Optional data frame (columns major, minor, Bio_diff) overriding the built-in biological-difficulty table used for the prior (default: NULL).}
+
+\item{modelsourcesize}{Numeric. Minimum segment size (bp) used to decide the model source (default: 1e7).}
+
+\item{modelsourcemaf}{Numeric. If the minimum MAF of eligible segments exceeds this value, MAF is not used for modeling (default: 0.43).}
+
+\item{modelsourcecov}{Numeric. With balanced MAF, |segment mean| >= this value gives "Coverage" mode, otherwise "Diploid" (default: 0.2).}
+
+\item{covpuritystep}{Numeric. Purity step of the "Coverage" model-source scan, grid \code{seq(0.02, 1, by = covpuritystep)} (default: 0.02).}
+
+\item{covminsm}{Numeric. Minimum |segment mean| of segments scored in the "Coverage" scan (default: 0.1).}
+
+\item{covminsize}{Numeric. Minimum segment size (bp) scored in the "Coverage" scan (default: 1e7).}
+
+\item{covpuritytol}{Numeric. Tolerance when mapping the best coverage-scan purity back to the fine grid (default: 0.015).}
+
+\item{callcovcutoff, callaicutoff, minsnpcallaicutoff}{Numeric. Thresholds of the model-free caller used in "Coverage" mode (defaults 0.3, 0.3, 10).}
+
+\item{tier1foldmin, tier1foldmax}{Numeric. Range of elbow fold-factors tried when defining Tier 1 models (defaults 3, 15).}
+
+\item{tier1size}{Integer. Minimum number of top-likelihood models kept as Tier 1 (default: 50).}
+
+\item{minmodels}{Integer. Fallback number of highest-purity models when the minimum-purity filter leaves <= this many (default: 3).}
+
+\item{minpuritymaf, minpuritymargin}{Numeric. Minimum-purity inference from the lowest MAF: applied when MAF < \code{minpuritymaf}; margin subtracted (defaults 0.4, 0.05).}
+
+\item{minclustermodels}{Integer. Best distance cluster with <= this many models is merged into the next (default: 3).}
+
+\item{likelihoodclustermax}{Integer. Likelihood-cluster index below which models can be promoted to cluster 1 (default: 5).}
+
+\item{callthresholds}{List from \code{\link{CallThresholds}} with refinement cutoffs (default \code{CallThresholds()}).}
 }
 \value{
 Invisibly returns the output file paths.

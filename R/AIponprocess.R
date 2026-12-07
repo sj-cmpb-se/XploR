@@ -74,6 +74,7 @@ ChooseNbins <- function(normals_dt,
 #' @param normals_dt Data frame or tibble. Panel of normal data.
 #' @param pon_ref Data frame or tibble. Reference PoN data.
 #' @param n_bins Integer. Number of depth strata to use.
+#' @param thetamin,thetamax Numeric. Per-stratum clamp of theta (defaults 0 and 0.2).
 #'
 #' @return
 #'   Returns a list with elements:
@@ -87,7 +88,7 @@ ChooseNbins <- function(normals_dt,
 #'
 #' @importFrom dplyr left_join filter group_by summarise mutate ungroup
 #' @noRd
-EstimateTheta <- function(normals_dt, pon_ref, n_bins) {
+EstimateTheta <- function(normals_dt, pon_ref, n_bins, thetamin = 0, thetamax = 0.2) {
 
   dt <- normals_dt %>%
     dplyr::left_join(pon_ref %>%
@@ -120,7 +121,7 @@ EstimateTheta <- function(normals_dt, pon_ref, n_bins) {
     theta_table <- tmp %>%
       dplyr::group_by(depth_bin) %>%
       dplyr::summarise(theta = median(theta_bin, na.rm = TRUE), .groups = "drop") %>%
-      dplyr::mutate(theta = pmin(pmax(theta, 0), 0.2))  # clamp per stratum
+      dplyr::mutate(theta = pmin(pmax(theta, thetamin), thetamax))  # clamp per stratum
 
     return(list(theta_table = theta_table, breaks = brks))
 
@@ -136,10 +137,15 @@ EstimateTheta <- function(normals_dt, pon_ref, n_bins) {
 #' @param maxgap Numeric. Maximum allowed gap between SNPs within a bin. (default: 2000000)
 #' @param maxbinsize Numeric. Maximum allowed bin size (bp). (default: 5000000)
 #' @param minbinsize Numeric. Minimum allowed bin size (bp). (default: 500000)
-#' @param snpnum Integer. Target number of SNPs per bin. (default: )
+#' @param snpnum Integer. Target number of SNPs per bin. (default: 30)
 #' @param output Character. Output directory for the processed PoN AI Rdata file.
 #' @param prefix Character. Prefix for the output file.
 #' @param gender Character. Gender of sample "male" or "female".
+#' @param targetbins Integer. Initial number of depth strata for theta estimation. Default 8.
+#' @param minrowsperstratum Integer. Every depth stratum must contain at least this many bin-sample rows. Default 2000.
+#' @param minuniquebins Integer. Every depth stratum must cover at least this many distinct genomic bins. Default 100.
+#' @param maxbins,minbins Integer. Upper (10) and lower (3) limit of the number of depth strata.
+#' @param thetamin,thetamax Numeric. Per-stratum clamp of the estimated over-dispersion theta. Defaults 0 and 0.2.
 #'
 #' @return Invisibly returns \code{NULL}. Saves an \code{Rdata} file containing the processed PoN reference (\code{pon_ref}) and the estimated dispersion parameters (\code{theta_fit}).
 #'
@@ -151,7 +157,9 @@ EstimateTheta <- function(normals_dt, pon_ref, n_bins) {
 #' @export
 PONAIprocess <- function( ai_pon_file, aitype, minsnpcov = 20, output,
                           prefix, maxgap = 2000000, maxbinsize = 5000000,
-                          minbinsize = 500000, snpnum = 30, gender
+                          minbinsize = 500000, snpnum = 30, gender,
+                          targetbins = 8, minrowsperstratum = 2000, minuniquebins = 100,
+                          maxbins = 10, minbins = 3, thetamin = 0, thetamax = 0.2
                           ){
 
   aipondt <- ReadPonAI(ai_pon_file = ai_pon_file,
@@ -182,8 +190,12 @@ PONAIprocess <- function( ai_pon_file, aitype, minsnpcov = 20, output,
     )
 
   ### Estimate beta-binomial dispersion theta based on depth
-  n_bins <- ChooseNbins(normals_dt)
-  theta_fit <- EstimateTheta(normals_dt, pon_ref, n_bins = n_bins)
+  n_bins <- ChooseNbins(normals_dt, target_bins = targetbins,
+                        min_rows_per_stratum = minrowsperstratum,
+                        min_unique_bins = minuniquebins,
+                        max_bins = maxbins, min_bins = minbins)
+  theta_fit <- EstimateTheta(normals_dt, pon_ref, n_bins = n_bins,
+                             thetamin = thetamin, thetamax = thetamax)
 
   outFile <- paste0( output, "/", prefix, "_PON_AI.Rdata")
   save(pon_ref,theta_fit,file=outFile)

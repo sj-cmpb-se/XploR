@@ -16,7 +16,16 @@ SelectFinalModel(
   callcov,
   modelminAIsize,
   modelminprobes,
-  minsf
+  minsf,
+  tier1foldmin = 3,
+  tier1foldmax = 15,
+  tier1size = 50,
+  minmodels = 3,
+  minpuritymaf = 0.4,
+  minpuritymargin = 0.05,
+  minclustermodels = 3,
+  likelihoodclustermax = 5,
+  callthresholds = NULL
 )
 }
 \arguments{
@@ -43,6 +52,18 @@ SelectFinalModel(
 \item{modelminprobes}{Integer. Minimum number of probes for model inclusion.}
 
 \item{minsf}{Numeric. Minimum scale factor will be estimated. default is 0.4. range 0~0.4.}
+
+\item{tier1foldmin, tier1foldmax}{Numeric. Range of elbow fold-factors tried (in steps of 1) when defining Tier 1 models (defaults 3 and 15).}
+
+\item{tier1size}{Integer. Minimum number of top-likelihood models kept as Tier 1 (default: 50).}
+
+\item{minmodels}{Integer. If this many or fewer models pass the minimum purity filter, the \code{minmodels} highest-purity models are used instead (default: 3).}
+
+\item{minpuritymaf, minpuritymargin}{Numeric. Passed to \code{EstimateMinPurity} as \code{mafcutoff} and \code{margin} (defaults 0.4, 0.05).}
+
+\item{minclustermodels, likelihoodclustermax}{Passed to \code{ClusterModels} (defaults 3, 5).}
+
+\item{callthresholds}{List from \code{\link{CallThresholds}} (default \code{NULL} = all defaults).}
 }
 \value{
 A list with:

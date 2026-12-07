@@ -4,7 +4,8 @@
 #' @param out_dir Output directory for results. Defaults to a temporary directory.
 #' @return Invisibly returns the output directory path.
 #' @export
-RunExamplePipeline <- function(out_dir) {
+RunExamplePipeline <- function(out_dir = file.path(tempdir(), "XploR_example")) {
+  dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
   # Locate example data
   seg <- system.file("extdata", "example_female.called.igv.seg", package = "XploR")
   cov <- system.file("extdata", "example_female.counts", package = "XploR")
@@ -27,6 +28,7 @@ segmentation <- tryCatch({
   RunAIsegmentation(
     seg = seg,
     cov = cov,
+    cr = cr,
     ai = ai,
     gender = gender,
     out_dir = out_dir,
@@ -133,13 +135,15 @@ if (bafqc) {
 #RerunCNV(
 #  seg = paste0(out_dir,"/",prefix,"_GATK_AI_segment.tsv"),
 #  input = paste0(out_dir,"/",prefix,"_top_likelihood_calls.tsv"),
-#  models = "paste0(out_dir,"/",prefix,"_Models_likelihood.tsv"),
-#  call = "paste0(out_dir,"/",prefix,"_final_calls.tsv"),
+#  models = paste0(out_dir,"/",prefix,"_Models_likelihood.tsv"),
+#  call = paste0(out_dir,"/",prefix,"_final_calls.tsv"),
+#  raw = paste0(out_dir,"/",prefix,"_likelihood_raw.tsv"),
 #  gender = gender,
 #  mode = "region",
 #  chromosome = "5",
 #  start = "63986201",
-#  out_file = out_file,
+#  out_dir = out_dir,
+#  prefix = prefix,
 #  callcov = 0.3
 #)
 if( segmentation && modeling && anno && plot_result && bafqc ){

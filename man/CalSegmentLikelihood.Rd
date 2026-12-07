@@ -4,7 +4,22 @@
 \alias{CalSegmentLikelihood}
 \title{Calculate Marginal Likelihood for a Single Segment}
 \usage{
-CalSegmentLikelihood(C_i, B_i, mu, rho, sigma_C, k, lambda, gamma, epsilon)
+CalSegmentLikelihood(
+  C_i,
+  B_i,
+  mu,
+  rho,
+  sigma_C,
+  k,
+  lambda,
+  gamma,
+  epsilon,
+  ccfmin = 0.2,
+  ccfmax = 1,
+  maxcn = 10,
+  diploidccfcut = 0.1,
+  bio_diff = NULL
+)
 }
 \arguments{
 \item{C_i}{Numeric. Integer copy number for the segment.}
@@ -24,6 +39,16 @@ CalSegmentLikelihood(C_i, B_i, mu, rho, sigma_C, k, lambda, gamma, epsilon)
 \item{gamma}{Numeric. Weight for the prior in the likelihood calculation.}
 
 \item{epsilon}{Numeric. Small value to avoid log(0) and zero parameters in beta.}
+
+\item{ccfmin}{Numeric. Lowest cancer cell fraction considered when deriving the candidate tumor copy-number range (default: 0.2).}
+
+\item{ccfmax}{Numeric. Highest cancer cell fraction considered for the candidate range (default: 1).}
+
+\item{maxcn}{Integer. Maximum tumor total copy number considered (default: 10).}
+
+\item{diploidccfcut}{Numeric. For copy-neutral (1+1) alternatives with a computed ccf below this value, ccf is set to 1 (default: 0.1).}
+
+\item{bio_diff}{Optional data frame overriding the biological difficulty table (see \code{AssignPriors}).}
 }
 \value{
 A data frame with columns: major, minor, CN, ccf, Bio_diff, prior, expected_MAF, MAF_ll, weighted_prior, exp_MAF_ll, exp_prior, MAF_likelihood, Segcov, MAF, mu, rho.

@@ -15,17 +15,18 @@
 #' @param dicovsf Numeric or character. Desired scale factor or range (e.g., \code{0.9}, \code{"0.9:1.1"}). Optional.
 #' @param purity Numeric or character. Desired purity or range (e.g., \code{0.5}, \code{"0.5:0.7"}). Optional.
 #' @param callcov Numeric. Subclonal events calling cutoff based on coverage.
+#' @param callthresholds List from \code{\link{CallThresholds}} with the refinement cutoffs (default \code{CallThresholds()}, i.e. the cutoffs used by \code{RunModelLikelihood} by default).
 #' @param chromosome Character. Chromosome for diploid region (e.g., \code{"1"}, \code{"X"}). Optional.
 #' @param start Integer. Start position for diploid region. Optional.
 #' @param end Integer. End position for diploid region. Optional.
 #' @param mode Character. Rerun mode: either \code{"model"} or \code{"region"}.
-#' @param out_dir Character. Output file path for the final calls.
+#' @param out_dir Character. Output directory; final calls are written to \code{<out_dir>/<prefix>_final_calls.tsv}.
 #' @param prefix Character. Prefix for the output.
 #'
 #' @return Invisibly returns the final call data frame.
 #'
 #' @details
-#' This function enables re-calling of CNV segments using user-specified purity and/or size factor (SF), or by defining a diploid region for normalization. It supports both "model" and "region" rerun modes. The resulting calls are written to \code{out_file}.
+#' This function enables re-calling of CNV segments using user-specified purity and/or size factor (SF), or by defining a diploid region for normalization. It supports both "model" and "region" rerun modes. The resulting calls are written to \code{<out_dir>/<prefix>_final_calls.tsv}.
 #'
 #' @importFrom data.table fread
 #' @importFrom dplyr rowwise mutate ungroup arrange filter select
@@ -67,6 +68,7 @@
 #' @export
 RerunCNV <- function(
     seg, input, models, call, gender, raw, callcov = 0.3,
+    callthresholds = CallThresholds(),
     dicovsf = NULL, purity = NULL,
     chromosome = NULL, start = NULL, end = NULL,
     mode = NULL,
@@ -144,7 +146,8 @@ RerunCNV <- function(
     df = raw_call,
     max_L_mu = final_model$final_sf,
     max_L_rho = final_model$final_purity,
-    gender = gender
+    gender = gender,
+    callthresholds = callthresholds
   )
   raw <- data.table::fread(raw)
   # Refine mismatched coverage/AI profiles
@@ -154,7 +157,8 @@ RerunCNV <- function(
     final_mu = final_model$final_sf,
     final_rho = final_model$final_purity,
     gender = gender,
-    callcov = callcov
+    callcov = callcov,
+    callthresholds = callthresholds
   )
   final_call$Model_source <- "User_defined"
 

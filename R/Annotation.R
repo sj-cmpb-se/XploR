@@ -59,7 +59,7 @@ AnnotateGene <- function(gene, segment) {
 #' - If the segment is close to both p-arm telomere and centromere (or at the p-arm boundaries), returns a p-arm event only.
 #' - If the segment is close to both q-arm centromere and telomere (or at the q-arm boundaries), returns a q-arm event only (or chromosome-level event for acrocentric chromosomes).
 #' - If the segment is close to both p-arm and q-arm telomeres (or covers the whole chromosome), returns a chromosome-level event.
-#' The gap size smaller than 5MB are defined as "close".
+#' The gap size smaller than \code{iscngap} (default 5 Mb) is defined as "close".
 #'
 #' For acrocentric chromosomes, only q-arm boundaries are considered.
 #'
@@ -73,6 +73,7 @@ AnnotateGene <- function(gene, segment) {
 #' @param q_first_name, q_last_name Character. Cytoband names for the q-arm start and end.
 #' @param p_gap_to_tel, p_gap_to_cen, q_gap_to_tel, q_gap_to_cen Numeric. Gaps between segment and detectable region boundaries (from \code{CalculateGaps}).
 #' @param cytoband Data frame. Cytoband annotation table.
+#' @param iscngap Numeric. Gap (bp) to a telomere/centromere below which a segment is treated as reaching it (default: 5,000,000).
 #'
 #' @return Character. A cytoband-based annotation string for the segment.
 #'
@@ -92,7 +93,7 @@ GenerateISCN <- function(chrom, Start, End, CNF, CN,
                           q_first_name, q_last_name,
                           p_gap_to_tel, p_gap_to_cen,
                           q_gap_to_tel, q_gap_to_cen,
-                          cytoband) {
+                          cytoband, iscngap = 5000000) {
   acrocentric_chr <- c("13", "14", "15", "21", "22")
   start_band <- FindCytoband(cytoband = cytoband, chrom = chrom, pos = Start)
   end_band <- FindCytoband(cytoband = cytoband, chrom = chrom, pos = End)
@@ -103,14 +104,14 @@ GenerateISCN <- function(chrom, Start, End, CNF, CN,
     ISCN = paste0(chrom, start_band, end_band, "(", Start, "_", End, ")X", copy_number)
   }
   if (!is.na(p_gap_to_cen) & !is.na(p_gap_to_tel)) {
-    if ((p_gap_to_tel < 5000000 | start_band == p_first_name) &
-        (p_gap_to_cen < 5000000 | end_band == p_last_name)) {
+    if ((p_gap_to_tel < iscngap | start_band == p_first_name) &
+        (p_gap_to_cen < iscngap | end_band == p_last_name)) {
       ISCN = paste0(chrom, "p(", Start, "_", End, ")X", copy_number)
     }
   }
   if (!is.na(q_gap_to_cen) & !is.na(q_gap_to_tel)) {
-    if ((q_gap_to_cen < 5000000 | start_band == q_first_name) &
-        (q_gap_to_tel < 5000000 | end_band == q_last_name)) {
+    if ((q_gap_to_cen < iscngap | start_band == q_first_name) &
+        (q_gap_to_tel < iscngap | end_band == q_last_name)) {
       if (chrom %in% acrocentric_chr) {
         ISCN = paste0(chrom, "(", Start, "_", End, ")X", copy_number)
       } else {
@@ -119,7 +120,7 @@ GenerateISCN <- function(chrom, Start, End, CNF, CN,
     }
   }
   if (!is.na(p_gap_to_tel) & !is.na(q_gap_to_tel)) {
-    if ((p_gap_to_tel < 5000000 & q_gap_to_tel < 5000000) |
+    if ((p_gap_to_tel < iscngap & q_gap_to_tel < iscngap) |
         (start_band == p_first_name & end_band == q_last_name)) {
       ISCN = paste0(chrom, "(", Start, "_", End, ")X", copy_number)
     }
@@ -217,6 +218,7 @@ CalculateGaps <- function(Chrom, Start, End, p_chromStart, p_chromEnd, q_chromSt
 #' @param cytoband Path to cytoband annotation file (TSV).
 #' @param whitelist_edge Path to detectable edge file for cytoband annotation.
 #' @param gene Path to gene annotation file.
+#' @param iscngap Numeric. Gap (bp) below which a segment is considered to reach a telomere/centromere in ISCN reporting (default: 5,000,000).
 #'
 #' @return Invisibly returns the annotated data frame with cytoband and gene annotation columns.
 #'
@@ -233,7 +235,7 @@ CalculateGaps <- function(Chrom, Start, End, p_chromStart, p_chromEnd, q_chromSt
 #'   gene = "data/gene_anno.txt"
 #' )
 #' @export
-AnnotateSegments <- function(input, out_dir, prefix, cytoband, whitelist_edge, gene) {
+AnnotateSegments <- function(input, out_dir, prefix, cytoband, whitelist_edge, gene, iscngap = 5000000) {
   whitelist_edge <- read.table(whitelist_edge, header = TRUE, sep = "\t", stringsAsFactors = FALSE)
   cytoband_df <- read.table(cytoband, header = TRUE, sep = "\t", stringsAsFactors = FALSE)
   cytoband_df$chrom <- gsub("chr", "", cytoband_df$chrom)
@@ -265,7 +267,8 @@ AnnotateSegments <- function(input, out_dir, prefix, cytoband, whitelist_edge, g
       q_first_name = q_first_name, q_last_name = q_last_name,
       p_gap_to_tel = p_gap_to_tel, p_gap_to_cen = p_gap_to_cen,
       q_gap_to_tel = q_gap_to_tel, q_gap_to_cen = q_gap_to_cen,
-      cytoband = cytoband_df
+      cytoband = cytoband_df,
+      iscngap = iscngap
     ))
 
   segment_gene <- AnnotateGene(gene = gene, segment = df_iscn[, c("chrom", "loc.start", "loc.end")])

@@ -11,19 +11,49 @@ SearchBreakpoint(
   gender,
   out_dir,
   prefix,
-  mergeai = 0.05,
-  snpmin = 3,
-  maxgap = 1e+06,
-  snpnum = 20,
-  maxbinsize = 1e+06,
-  minbinsize = 5e+05,
-  minsnpcov = 20,
-  bafminseparationsd = 1.1,
-  bafminproportion = 0.25,
-  segmethod = "cbs",
-  cbssmooth = "yes",
+  mergeai,
+  snpmin,
+  maxgap,
+  snpnum,
+  maxbinsize,
+  minbinsize,
+  minsnpcov,
+  bafminseparationsd,
+  bafminproportion,
+  segmethod,
+  cbssmooth,
   covmad_cutoff,
-  sampletype
+  sampletype,
+  snpminfactor = 2,
+  mergeaiminweight = 0.2,
+  gmmmaxg = 5,
+  gmmmergethreshold = 0.02,
+  gmmminn = 3,
+  cbsmaflow = 0.1,
+  cbspeakdiff = 0.15,
+  cbsmergemafdiff = 0.03,
+  cbsminsize = 1e+06,
+  cbsminbins = 5,
+  cbssmallbins = 6,
+  cbssmallweight = 0.6,
+  cbssmoothregion = 5,
+  cbsminwidth = 3,
+  cbsminbinsforsmooth = 3,
+  cbslowprobeweight = 0.5,
+  balancemaflow = 0.35,
+  balancepeaklow = 0.43,
+  balancepeakhigh = 0.55,
+  balancepeakdiff = 0.05,
+  peakshiftmaf = 0.44,
+  peakshift = 0.01,
+  refineagreement = 0.05,
+  refinedisagreement = 0.1,
+  balancedmafmin = 0.45,
+  baflower = 0.15,
+  bafupper = 0.85,
+  bafminn = 10L,
+  bafnresample = 100L,
+  bafseed = 1L
 )
 }
 \arguments{
@@ -49,14 +79,44 @@ SearchBreakpoint(
 
 \item{minsnpcov}{Integer. Minimum coverage of SNP sites to be included.}
 
-\item{bafminseparationsd}{Minimum peak separation in units of fitted SD. Default 1.1.}
+\item{bafminseparationsd}{Minimum peak separation in units of fitted SD.}
 
 \item{bafminproportion}{Minimum proportion of SNPs required for a BAF peak
-to be retained for MAF estimation; smaller peaks are excluded. default is 0.25}
+to be retained for MAF estimation; smaller peaks are excluded.}
 
 \item{segmethod}{Character. Segmentation method to use: if \code{"merge"}, perform stepwise merging; if \code{"cbs"}, perform CBS (circular binary segmentation).}
 
 \item{cbssmooth}{Character. If using the \code{"cbs"} segmentation method, set to \code{"yes"} to apply smoothing before segmentation, or \code{"no"} to skip smoothing.}
+
+\item{covmad_cutoff, sampletype}{Currently unused.}
+
+\item{snpminfactor}{Numeric. Multiplier on \code{snpmin}: a bin/segment needs \code{snpminfactor * snpmin} informative SNPs to count as reliable. Default 2.}
+
+\item{mergeaiminweight}{Numeric. "merge" mode: segments with main MAF-cluster weight at or below this are merged. Default 0.2.}
+
+\item{gmmmaxg, gmmmergethreshold, gmmminn}{Gaussian-mixture settings for MAF estimation (max components 5, merge adjacent means within 0.02, min 3 values).}
+
+\item{cbsmaflow}{Numeric. CBS post-merge: bins with MAF below this are cross-checked against the raw BAF peak. Default 0.1.}
+
+\item{cbspeakdiff}{Numeric. CBS post-merge: MAF vs BAF-peak-derived MAF difference above which the MAF is set to NA. Default 0.15.}
+
+\item{cbsmergemafdiff}{Numeric. CBS post-merge: adjacent segments with MAF difference at or below this are merged. Default 0.03.}
+
+\item{cbsminsize}{Numeric. CBS post-merge: segments of this size (bp) or smaller are merged into a neighbour. Default 1e6.}
+
+\item{cbsminbins}{Integer. CBS post-merge: segments with fewer bins than this are merged. Default 5.}
+
+\item{cbssmallbins, cbssmallweight}{Integer/numeric. CBS post-merge: segments with at most \code{cbssmallbins} (6) bins and main-cluster weight below \code{cbssmallweight} (0.6) are merged.}
+
+\item{cbssmoothregion}{Integer. \code{smooth.CNA} smooth.region. Default 5.}
+
+\item{cbsminwidth}{Integer. \code{DNAcopy::segment} min.width. Default 3.}
+
+\item{cbsminbinsforsmooth}{Integer. Smoothing is applied only if at least this many bins exist. Default 3.}
+
+\item{cbslowprobeweight}{Numeric. CBS weight of bins with fewer than \code{snpminfactor * snpmin} SNPs (others get 1). Default 0.5.}
+
+\item{balancemaflow, balancepeaklow, balancepeakhigh, balancepeakdiff, peakshiftmaf, peakshift, refineagreement, refinedisagreement, balancedmafmin, baflower, bafupper, bafminn, bafnresample, bafseed}{PoN-based MAF refinement settings, see \code{RunAIsegmentation}.}
 }
 \value{
 A data frame with the refined segment(s), including updated breakpoints, MAF metrics, and a \code{BreakpointSource} column indicating whether breakpoints were post-processed or from GATK.

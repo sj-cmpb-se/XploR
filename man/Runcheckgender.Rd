@@ -13,7 +13,9 @@ Runcheckgender(
   prefix,
   covminvalleydrop = 0.1,
   covminproportion = 0.2,
-  covminpeakdiff = 0.5
+  covminpeakdiff = 0.5,
+  genderratio = 1.5,
+  genderminprobes = 500
 )
 }
 \arguments{
@@ -25,11 +27,19 @@ Runcheckgender(
 
 \item{gender}{Character. Provided gender information; use "unknown" to trigger automatic detection.}
 
+\item{out_dir}{Output directory for the gender file.}
+
+\item{prefix}{Output file prefix.}
+
 \item{covminvalleydrop}{minimum valley drop in the finding peaks, default is 0.1}
 
 \item{covminproportion}{minimum proportion of peak in the finding peaks, default is 0.2}
 
 \item{covminpeakdiff}{minimum peak difference in the finding peaks, default is 0.5}
+
+\item{genderratio}{Numeric. Male if X baseline coverage <= autosome baseline / genderratio. Default 1.5.}
+
+\item{genderminprobes}{Integer. Minimum probes of autosomal segments used for the baseline. Default 500.}
 }
 \value{
 Character. Predicted gender ("male" or "female").

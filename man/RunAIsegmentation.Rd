@@ -17,7 +17,8 @@ RunAIsegmentation(
   covminvalleydrop = 0.1,
   covminproportion = 0.2,
   covminpeakdiff = 0.5,
-  bafminproportion = 0.25,
+  bafminproportion = 0.3,
+  bafminseparationsd = 1.1,
   mergeai = 0.05,
   mergecov = 0.05,
   snpmin = 4,
@@ -27,12 +28,46 @@ RunAIsegmentation(
   snpnum = 20,
   maxbinsize = 1e+06,
   minbinsize = 5e+05,
-  mafqcweightcutoff = 0.4,
-  cov_mad_cutoff1 = 0.6,
-  cov_mad_cutoff2 = 0.3,
+  mafqcweightcutoff = 0.35,
+  covmadcutoff1 = NULL,
+  covmadcutoff2 = NULL,
   aitype = "gatk",
   segmethod = "cbs",
-  cbssmooth = "no"
+  cbssmooth = "yes",
+  genderratio = 1.5,
+  genderminprobes = 500,
+  mergesizesteps = c(1000, 10000, 50000),
+  mergecovstep = 1e+05,
+  snpminfactor = 2,
+  mergeaiminweight = 0.2,
+  gmmmaxg = 5,
+  gmmmergethreshold = 0.02,
+  gmmminn = 3,
+  cbsmaflow = 0.1,
+  cbspeakdiff = 0.15,
+  cbsmergemafdiff = 0.03,
+  cbsminsize = 1e+06,
+  cbsminbins = 5,
+  cbssmallbins = 6,
+  cbssmallweight = 0.6,
+  cbssmoothregion = 5,
+  cbsminwidth = 3,
+  cbsminbinsforsmooth = 3,
+  cbslowprobeweight = 0.5,
+  balancemaflow = 0.35,
+  balancepeaklow = 0.43,
+  balancepeakhigh = 0.55,
+  balancepeakdiff = 0.05,
+  peakshiftmaf = 0.44,
+  peakshift = 0.01,
+  refineagreement = 0.05,
+  refinedisagreement = 0.1,
+  balancedmafmin = 0.45,
+  baflower = 0.15,
+  bafupper = 0.85,
+  bafminn = 10L,
+  bafnresample = 100L,
+  bafseed = 1L
 )
 }
 \arguments{
@@ -61,7 +96,9 @@ RunAIsegmentation(
 \item{covminpeakdiff}{minimum peak difference in the finding peaks of coverage track quality control, default is 0.5}
 
 \item{bafminproportion}{Minimum proportion of SNPs required for a BAF peak
-to be retained for MAF estimation; smaller peaks are excluded. default is 0.25}
+to be retained for MAF estimation; smaller peaks are excluded. default is 0.3}
+
+\item{bafminseparationsd}{Minimum peak separation in units of fitted SD. Default 1.1.}
 
 \item{mergeai}{Numeric, MAF difference threshold for merging segments (default: 0.05).}
 
@@ -82,11 +119,11 @@ to be retained for MAF estimation; smaller peaks are excluded. default is 0.25}
 \item{minbinsize}{Minimum bin size.( default: 500000 )}
 
 \item{mafqcweightcutoff}{Numeric. Minimum SNP proportion in the main MAF peak
-required to pass MAF QC. Values below this cutoff fail QC. Default is 0.4.}
+required to pass MAF QC. Values below this cutoff fail QC. Default is 0.35.}
 
-\item{cov_mad_cutoff1}{Numeric. Over this value will directly Fail qc. default is 0.6}
+\item{covmadcutoff1}{Numeric. Coverage MAD above this value directly fails QC. Default \code{NULL}: resolved from \code{sampletype} (ff 0.8, ffpe 1.0).}
 
-\item{cov_mad_cutoff2}{Numeric. Over this value, but lower than cov_mad_cutoff1, if multiple peaks will fail the qc. default is 0.3}
+\item{covmadcutoff2}{Numeric. Coverage MAD above this value (but below covmadcutoff1) with multiple coverage peaks fails QC. Default \code{NULL}: resolved from \code{sampletype} (ff 0.3, ffpe 0.35).}
 
 \item{aitype}{Character. Type of allelic imbalance data: \code{"gatk"} or \code{"other"} or \code{"dragen"}
 If \code{"GATK"}, the input must include columns \code{CONTIG}, \code{POSITION}, \code{ALT_COUNT}, \code{REF_COUNT}, \code{REF_NUCLEOTIDE}, and \code{ALT_NUCLEOTIDE}.
@@ -95,7 +132,69 @@ If \code{"other"}, the input must include columns \code{CONTIG}, \code{POSITION}
 
 \item{segmethod}{Character. Segmentation method to use: if \code{"merge"}, perform stepwise merging; if \code{"cbs"}, perform CBS (circular binary segmentation).}
 
-\item{cbssmooth}{Character. If using the \code{"cbs"} segmentation method, set to \code{"yes"} to apply smoothing before segmentation, or \code{"no"} to skip smoothing.}
+\item{cbssmooth}{Character. If using the \code{"cbs"} segmentation method, set to \code{"yes"} to apply smoothing before segmentation, or \code{"no"} to skip smoothing. Default is yes.}
+
+\item{genderratio}{Numeric. Male if X baseline coverage <= autosome baseline / genderratio. Default 1.5.}
+
+\item{genderminprobes}{Integer. Minimum probes of autosomal GATK segments used for the autosome baseline. Default 500.}
+
+\item{mergesizesteps}{Numeric vector. Initial minimum-size filters (bp) of the GATK segment merge ladder. Default c(1000, 10000, 50000).}
+
+\item{mergecovstep}{Numeric. Step (bp) of the further ladder 'mergecovstep, 2*mergecovstep, ... mergecovminsize'; also the lower limit of mergecovminsize. Default 100000.}
+
+\item{snpminfactor}{Numeric. A segment needs at least \code{snpminfactor * snpmin} informative SNPs to be reliable (merge decisions, CBS weights, MAF QC). Default 2.}
+
+\item{mergeaiminweight}{Numeric. "merge" mode: segments whose main MAF-cluster weight is at or below this are merged. Default 0.2.}
+
+\item{gmmmaxg}{Integer. Maximum number of mixture components for the MAF Gaussian mixture. Default 5.}
+
+\item{gmmmergethreshold}{Numeric. Mixture components with means closer than this are merged. Default 0.02.}
+
+\item{gmmminn}{Integer. Minimum MAF values to fit a mixture (otherwise the mean). Default 3.}
+
+\item{cbsmaflow}{Numeric. CBS post-merge: MAF below this is cross-checked against the raw BAF peak. Default 0.1.}
+
+\item{cbspeakdiff}{Numeric. CBS post-merge: MAF vs BAF-peak MAF difference above this invalidates the MAF. Default 0.15.}
+
+\item{cbsmergemafdiff}{Numeric. CBS post-merge: adjacent segments with MAF difference <= this are merged. Default 0.03.}
+
+\item{cbsminsize}{Numeric. CBS post-merge: segments <= this size (bp) are merged into a neighbour. Default 1000000.}
+
+\item{cbsminbins}{Integer. CBS post-merge: segments with fewer bins are merged. Default 5.}
+
+\item{cbssmallbins}{Integer. Segments with <= this many bins ... Default 6.}
+
+\item{cbssmallweight}{Numeric. ... and main-cluster weight < this are merged. Default 0.6.}
+
+\item{cbssmoothregion}{Integer. \code{DNAcopy::smooth.CNA} smooth.region. Default 5.}
+
+\item{cbsminwidth}{Integer. \code{DNAcopy::segment} min.width. Default 3.}
+
+\item{cbsminbinsforsmooth}{Integer. Minimum number of bins for smoothing to be applied. Default 3.}
+
+\item{cbslowprobeweight}{Numeric. CBS weight of bins with fewer than \code{snpminfactor * snpmin} SNPs. Default 0.5.}
+
+\item{balancemaflow}{Numeric. PoN MAF refinement: MAF < this is imbalanced; MAF >= this is tested for balance. Default 0.35.}
+
+\item{balancepeaklow, balancepeakhigh}{Numeric. A single BAF KDE peak within \link{low, high} is balanced. Defaults 0.43, 0.55.}
+
+\item{balancepeakdiff}{Numeric. Two KDE peaks closer than this are balanced. Default 0.05.}
+
+\item{peakshiftmaf, peakshift}{Numeric. Dominant KDE-peak MAF >= peakshiftmaf is shifted up by peakshift. Defaults 0.44, 0.01.}
+
+\item{refineagreement}{Numeric. GMM and BAF-model MAF within this difference: use BAF-model MAF. Default 0.05.}
+
+\item{refinedisagreement}{Numeric. KDE-peak and GMM MAF differ by >= this: keep GMM MAF. Default 0.1.}
+
+\item{balancedmafmin}{Numeric. Balanced segments with MAF >= this are set to 0.5. Default 0.45.}
+
+\item{baflower, bafupper}{Numeric. BAF window used by the BAF mixture model and KDE. Defaults 0.15, 0.85.}
+
+\item{bafminn}{Integer. Minimum number of BAF values for the BAF mixture model. Default 10.}
+
+\item{bafnresample}{Integer. Matched tumor/normal subsampling iterations for the BIC cutoff. Default 100.}
+
+\item{bafseed}{Integer. RNG seed for the subsampling. Default 1.}
 }
 \value{
 Invisibly returns the output file path.

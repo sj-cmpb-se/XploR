@@ -14,7 +14,14 @@ PONAIprocess(
   maxbinsize = 5e+06,
   minbinsize = 5e+05,
   snpnum = 30,
-  gender
+  gender,
+  targetbins = 8,
+  minrowsperstratum = 2000,
+  minuniquebins = 100,
+  maxbins = 10,
+  minbins = 3,
+  thetamin = 0,
+  thetamax = 0.2
 )
 }
 \arguments{
@@ -34,9 +41,19 @@ PONAIprocess(
 
 \item{minbinsize}{Numeric. Minimum allowed bin size (bp). (default: 500000)}
 
-\item{snpnum}{Integer. Target number of SNPs per bin. (default: )}
+\item{snpnum}{Integer. Target number of SNPs per bin. (default: 30)}
 
 \item{gender}{Character. Gender of sample "male" or "female".}
+
+\item{targetbins}{Integer. Initial number of depth strata for theta estimation. Default 8.}
+
+\item{minrowsperstratum}{Integer. Every depth stratum must contain at least this many bin-sample rows. Default 2000.}
+
+\item{minuniquebins}{Integer. Every depth stratum must cover at least this many distinct genomic bins. Default 100.}
+
+\item{maxbins, minbins}{Integer. Upper (10) and lower (3) limit of the number of depth strata.}
+
+\item{thetamin, thetamax}{Numeric. Per-stratum clamp of the estimated over-dispersion theta. Defaults 0 and 0.2.}
 }
 \value{
 Invisibly returns \code{NULL}. Saves an \code{Rdata} file containing the processed PoN reference (\code{pon_ref}) and the estimated dispersion parameters (\code{theta_fit}).

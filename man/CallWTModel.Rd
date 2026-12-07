@@ -4,7 +4,19 @@
 \alias{CallWTModel}
 \title{Assign Copy Number Call With Model (Major/Minor)}
 \usage{
-CallWTModel(minor, major, CNF_correct, Chromosome, gender)
+CallWTModel(
+  minor,
+  major,
+  CNF_correct,
+  Chromosome,
+  gender,
+  malexgain = 1.4,
+  malexloss = 0.6,
+  femalexgain = 2.4,
+  femalexloss = 1.6,
+  nomodelgain = 2.3,
+  nomodelloss = 1.7
+)
 }
 \arguments{
 \item{minor}{Integer. Minor allele copy number.}
@@ -16,6 +28,12 @@ CallWTModel(minor, major, CNF_correct, Chromosome, gender)
 \item{Chromosome}{Character. Chromosome name.}
 
 \item{gender}{Character. "male" or "female".}
+
+\item{malexgain, malexloss}{Numeric. Haploid (male X/Y) CNF cutoffs: GAIN if CNF >= malexgain, LOSS if CNF < malexloss (defaults 1.4 / 0.6).}
+
+\item{femalexgain, femalexloss}{Numeric. Female X CNF cutoffs: GAIN if CNF >= femalexgain, LOSS if CNF <= femalexloss (defaults 2.4 / 1.6).}
+
+\item{nomodelgain, nomodelloss}{Numeric. CNF cutoffs used when major/minor are unavailable: GAIN if CNF >= nomodelgain, LOSS if CNF < nomodelloss (defaults 2.3 / 1.7).}
 }
 \value{
 Character. Copy number call: "GAIN", "LOSS", "REF", "GAINLOH", or "CNLOH".

@@ -3,915 +3,658 @@
 <img src="man/figures/logo.png" alt="XploR logo" height="150" />
 </p>
 
-**XploR** is an R package specifically developed for large-scale (≥5 Mb)
-copy number analysis in clinical genomics testing using whole exome
-sequencing (WES) data. It provides accurate copy number calling, as well
-as robust estimation of tumor purity and ploidy. XploR supports flexible
-rerun options based on chromosome region, tumor purity, or diploid
-coverage, and includes integrated ISCN annotation and visualization.
-These capabilities make XploR a powerful solution for clinical and
-research applications in genomic copy number analysis.
+**XploR** is an R package for **large-scale, allele-specific copy-number
+analysis of tumor-only whole-exome sequencing (WES) data**. It was
+developed for clinical-grade analysis of **FFPE** specimens and works
+equally on fresh-frozen (FF) material. XploR combines the read-depth
+signal with allelic imbalance (B-allele frequency, BAF) of germline
+heterozygous SNPs to
+
+- refine segment breakpoints with allelic information,
+- estimate **tumor purity** and **ploidy** (as a diploid-coverage scale
+  factor) from a likelihood grid,
+- call **integer, allele-specific copy number** (major/minor),
+  LOH/CN-LOH, and sub-clonal events with a cancer-cell fraction (CCF),
+- report ISCN-style cytogenetic annotations, gene overlap, DNA index,
+  segment- and sample-level quality control and plots,
+- and let an analyst **re-run the calls** with a different purity/ploidy
+  window or a manually chosen diploid reference region.
+
+XploR targets events of **≥ 5 Mb** (arm-level and large segmental gains,
+losses, CN-LOH, aneuploidy, hyper-/hypodiploidy). It is not a
+focal/small-CNV caller. WGS input works (the inputs are the same kinds
+of files) but is not the focus of the package.
 
 ------------------------------------------------------------------------
 
-## 🚧 Project Status
+## 🚧 Project status
 
-**Note:** *XploR is actively under development. Some features may evolve
-or be refined.  
-We greatly appreciate bug reports, feature suggestions, and user
-feedback.*  
-Please open an issue if you encounter any problems.
-
-------------------------------------------------------------------------
+*XploR is under active development; some features may change.* Bug
+reports, feature requests and feedback are very welcome – please open an
+[issue](https://github.com/sj-cmpb-se/XploR/issues).
 
 ------------------------------------------------------------------------
 
 ## Contents
 
 - [Features](#features)
+- [How XploR fits into a pipeline](#how-xplor-fits-into-a-pipeline)
 - [Installation](#installation)
-- [Test Run](#test-run)
+- [Quick test run](#quick-test-run)
 - [Prepare input files](#prepare-input-files)
-- [Prepare reference files](#Prepare-reference-files)
+- [Prepare reference files](#prepare-reference-files)
+- [Run XploR step by step](#run-xplor-step-by-step)
+- [FF versus FFPE samples](#ff-versus-ffpe-samples)
 - [Algorithm](#algorithm)
 - [Output](#output)
 - [Model selection and rerun](#model-selection-and-rerun)
+- [Advanced parameters](#advanced-parameters)
+- [Limitations](#limitations)
 - [Full function and parameter list](#full-function-and-parameter-list)
 
 ------------------------------------------------------------------------
 
 ## Features
 
-- BAF and coverage denoise, smoothing, binning, and quality control
-- Exome-wide copy number segmentation and allelic imbalance detection
-- Purity and ploidy estimation with model selection
-- Rerun based on chromosome region, purity or diploid coverage
-- Cytoband and gene annotation of CNV segments
-- Visualization
+- Tumor-only: no matched normal needed; uses a **panel of normals
+  (PoN)** for coverage (GATK) and for allelic data (XploR).
+- Coverage-based segments from GATK are **re-segmented using allelic
+  imbalance** (CBS on a SNP-density-adaptive MAF track).
+- **PoN-calibrated BAF model**: tumor BAF of each segment is compared
+  with the BAF of normals in the same region (balanced vs. imbalanced),
+  including a depth-dependent beta-binomial dispersion.
+- **Purity × ploidy grid search** (1 650 models by default) with a
+  likelihood that models major/minor allele state, clonality and a
+  parsimony prior; final model chosen with coverage/allelic concordance.
+- Three automatic modes: `Coverage + MAF`, `Coverage` (no usable allelic
+  signal), `Diploid` (no CNV signal).
+- Segment-level `PASS/FAILED/EXCLUDE` flags and sample-level QC
+  (coverage MAD and peaks, SNP support, chromosome pass fraction).
+- Fully **parameterised** (all thresholds are function arguments with
+  documented defaults).
+- Re-run with user-defined purity / scale-factor range or diploid
+  region, no recomputation of likelihoods.
+- Cytoband (ISCN) and gene annotation, DNA index (script), IGV tracks
+  (script), CNV plot, model-selection plots.
+- Companion interactive viewer for model evaluation:
+  [XploR_Be4rerun](https://github.com/sj-cmpb-se/XploR_Be4rerun).
+
+## How XploR fits into a pipeline
+
+    reads ─► alignment (e.g. DRAGEN) ─► BAM
+              │
+              ├─► GATK CollectReadCounts ─► DenoiseReadCounts (GATK PoN) ─► ModelSegments ─► CallCopyRatioSegments
+              │         sample.counts          sample.denoisedCR.tsv            sample.cr.seg       sample.called(.igv).seg
+              └─► GATK CollectAllelicCounts (population SNPs)   or   DRAGEN B-allele counts
+                        sample.allelic_counts                          sample.tumor.ballele.counts.gz
+                                                    │
+                                                    ▼
+       RunAIsegmentation ─► RunModelLikelihood ─► AnnotateSegments ─► RunPlotCNV ─► BafQC   (+ RerunCNV when needed)
+
+XploR therefore **starts after GATK/DRAGEN** and needs four per-sample
+files and two reference sets (see [Prepare input
+files](#prepare-input-files) and [Prepare reference
+files](#prepare-reference-files)).
 
 ## Installation
 
-Install the latest version from GitHub using
-[devtools](https://github.com/r-lib/devtools):
+XploR depends on several Bioconductor packages (`DNAcopy`,
+`GenomicRanges`, `IRanges`); install them first.
 
 ``` r
-install.packages("devtools")
+install.packages(c("devtools", "BiocManager"))
+BiocManager::install(c("DNAcopy", "GenomicRanges", "IRanges"))
 devtools::install_github("sj-cmpb-se/XploR")
 ```
 
-## Quick Test run
+`hdf5r` is only required for `PonProcess()` (reading the GATK PoN HDF5
+file).
 
-All files needed for a test run in placed at inst/extdata folder.
-RunExamplePipeline() will use the files in inst/exdata for a test run.
-Panel of normal generation is not included in the test run. Details for
-build a panel of normals please refer to [Prepare reference
-files](#prepare-reference-files)
+## Quick test run
+
+Example inputs are in `inst/extdata`. `RunExamplePipeline()` runs
+segmentation → likelihood/model selection → annotation → plot → QC.
+Building a panel of normals is not part of the test run (see [Prepare
+reference files](#prepare-reference-files)).
 
 ``` r
 library(XploR)
-RunExamplePipeline( out_dir = "/path_to_output_dir" )
+RunExamplePipeline(out_dir = "/path_to_output_dir")   # default: a temporary directory
 ```
 
-### Running this function is same with running the steps separately like:
+> **Note:** the allelic PoN must have been built with the current
+> `PONAIprocess()` (it must contain the `pon_bafs` column). Files
+> produced by earlier versions are rejected with an explanatory error –
+> rebuild them.
 
-#### 1. Run segmentation based on Allelic imbalance information. The example used “cbs” segmentation method.
-
-``` r
-RunAIsegmentation(
-    seg = seg,
-    cov = cov,
-    ai = ai,
-    gender = gender,
-    out_dir = out_dir,
-    prefix = prefix,
-    ai_pon = ai_pon,
-    aitype = "dragen",
-    sampletype = "ff"
-  )
-```
-
-##### Parameters for `RunAIsegmentation`
-
-| Parameter            | Type      | Description                                                                                                                                           | Example Value     |
-|----------------------|-----------|-------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------|
-| `seg`                | character | Path to the GATK segment file.                                                                                                                        | `"sample.seg"`    |
-| `cov`                | character | Path to the GATK denoised coverage count file.                                                                                                        | `"sample.counts"` |
-| `ai`                 | character | Path to the BAF file or allelic count file.                                                                                                           | `"sample.baf"`    |
-| `ai_pon`             | character | Path to PON Rdata. AI panel of normals generated by `PONAIprocess`.                                                                                   | `"PON_AI.Rdata"`  |
-| `gender`             | character | Sample gender (`"female"` or `"male"`), passed to `ReadAI()`.                                                                                         | `"female"`        |
-| `out_dir`            | character | Output directory path.                                                                                                                                | `"results/"`      |
-| `prefix`             | character | Output file prefix.                                                                                                                                   | `"Sample1"`       |
-| `mergeai`            | numeric   | MAF difference threshold for merging segments under “merge” segmentation mode (default: 0.15).                                                        | `0.15`            |
-| `mergecov`           | numeric   | CNV difference threshold for merging segments (default: 0.2).                                                                                         | `0.2`             |
-| `snpmin`             | numeric   | Minimum SNPs for MAF segmentation under “merge” segmentation mode (default: 7).                                                                       | `7`               |
-| `minsnpcov`          | numeric   | Minimum coverage of SNPs to be included (default: 20).                                                                                                | `20`              |
-| `maxgap`             | numeric   | Maximum gap size inside a bin; if exceeded, start a new bin (default: 1,000,000).                                                                     | `1000000`         |
-| `snpnum`             | integer   | SNP number in each bin (default: 30).                                                                                                                 | `30`              |
-| `maxbinsize`         | numeric   | Maximum bin size (default: 5,000,000).                                                                                                                | `5000000`         |
-| `minbinsize`         | numeric   | Minimum bin size (default: 500,000).                                                                                                                  | `500000`          |
-| `minsnpcallaicutoff` | numeric   | Minimum SNPs for reliable CNLOH/GAINLOH (default: 10).                                                                                                | `10`              |
-| `mergecovminsize`    | numeric   | Minimum size for GATK segment merge (default: 500,000).                                                                                               | `500000`          |
-| `segmethod`          | character | Segmentation method: `"merge"` for stepwise merging, `"cbs"` for CBS segmentation.                                                                    | `"cbs"`           |
-| `cbssmooth`          | character | If using CBS, `"yes"` to apply smoothing before segmentation, `"no"` to skip smoothing.                                                               | `"yes"`           |
-| `aitype`             | character | Type of allelic imbalance data: `"gatk"`, `"other"`, or `"dragen"` (see below for requirements).                                                      | `"dragen"`        |
-| `sampletype`         | character | Sample type for QC thresholds: `"ff"` (Fresh Frozen) or `"ffpe"` (Formalin-Fixed Paraffin-Embedded). `"ff"` uses stricter cutoffs and is the default. | `"ff"`            |
-
-**Note on `aitype` column requirements:** - If `"gatk"` or `"other"`:
-input must include columns `CONTIG`, `POSITION`, `ALT_COUNT`,
-`REF_COUNT`, `REF_NUCLEOTIDE`, and `ALT_NUCLEOTIDE`. - If `"dragen"`:
-input must include columns `contig`, `start`, `stop`, `refAllele`,
-`allele1`, `allele2`, `allele1Count`, `allele2Count`, `allele1AF`, and
-`allele2AF`.
-
-#### 2. Run model likelihood calculation and selection.
-
-``` r
-RunModelLikelihood(
-    seg = paste0(out_dir,"/",prefix,"_GATK_AI_segment.tsv"),
-    out_dir = out_dir,
-    prefix = prefix,
-    gender = gender,
-    modelminprobes = 20,
-    modelminAIsize = 5000000,
-    minsf = 0.4,
-    callcov = 0.3,
-    thread = 6)
-```
-
-##### Parameters for `RunModelLikelihood`
-
-| Parameter            | Type      | Description                                                                  | Example Value                           |
-|----------------------|-----------|------------------------------------------------------------------------------|-----------------------------------------|
-| `seg`                | character | Path to the combined segment file (e.g., output from segmentation step above | `"results/Sample1_GATK_AI_segment.tsv"` |
-| `out_dir`            | character | Output directory for results                                                 | `"results/"`                            |
-| `prefix`             | character | Prefix for output files                                                      | `"Sample1"`                             |
-| `gender`             | character | Sample gender (`"male"` or `"female"`)                                       | `"female"`                              |
-| `modelminprobes`     | integer   | Minimum number of probes/SNPs per segment to include in modeling             | `20`                                    |
-| `modelminAIsize`     | numeric   | Minimum segment size (bp) to include in modeling                             | `5000000`                               |
-| `minsf`              | numeric   | Minimum scale factor to consider in model selection                          | `0.4`                                   |
-| `callcov`            | numeric   | Subclonal events calling cutoff based on total copy number                   | `0.3`                                   |
-| `thread`             | integer   | Number of CPU threads to use for parallel processing                         | `6`                                     |
-| `callcovcutoff`      | numeric   | (Optional) Threshold for calling without modeling.                           | `0.3`                                   |
-| `callaicutoff`       | numeric   | (Optional) Threshold for calling without modeling.                           | `0.3`                                   |
-| `minsnpcallaicutoff` | integer   | (Optional) Minimum SNPs to call AI segment                                   | `10`                                    |
-
-**Notes:**  
-- Parameters marked as (Optional) can be omitted and have defaults. -
-For a full description of all arguments and advanced options, see the
-function reference or `?RunModelLikelihood` in R.
-
-#### 3. Run annotation segments.
-
-``` r
-AnnotateSegments(
-    input = paste0(out_dir,"/",prefix,"_final_calls.tsv"),
-    out_dir = out_dir,
-    prefix = prefix,
-    cytoband = cytoband,
-    whitelist_edge = whitelist_edge,
-    gene = gene)
-```
-
-##### Parameters for `AnnotateSegments`
-
-| Parameter        | Type      | Description                                                                                  | Example Value                       |
-|------------------|-----------|----------------------------------------------------------------------------------------------|-------------------------------------|
-| `input`          | character | Path to XploR CNV calling output.                                                            | `"results/Sample1_final_calls.tsv"` |
-| `out_dir`        | character | Output directory for results                                                                 | `"results/"`                        |
-| `prefix`         | character | Prefix for output files                                                                      | `"Sample1"`                         |
-| `cytoband`       | character | Path to cytoband annotation file (TSV). See [Prepare input](#prepare-input) for detail.      | `"data/cytoBand.txt"`               |
-| `whitelist_edge` | character | Path to detectable edge for each chromosomes.See [Prepare input](#prepare-input) for detail. | `"data/whitelist.txt"`              |
-| `gene`           | character | Path to gene annotation file. See [Prepare input](#prepare-input) for detail.                | `"data/gene_anno.txt"`              |
-
-#### 4. Generating CNV plot
-
-``` r
-RunPlotCNV(
-    seg = paste0(out_dir,"/",prefix,"_CNV_annotation.tsv"),
-    cr =cr,
-    ballele = ai,
-    ai_binsize = 100000,
-    cov_binsize = 100000,
-    whitelist = whitelist_bed,
-    gender = gender,
-    out_dir = out_dir,
-    prefix = prefix,
-    aitype = "dragen"
-  )
-```
-
-##### Parameters for `RunPlotCNV`
-
-| Parameter     | Type      | Description                                                                                        | Example Value                          |
-|---------------|-----------|----------------------------------------------------------------------------------------------------|----------------------------------------|
-| `seg`         | character | Path to final annotated call file.                                                                 | `"results/Sample1_CNV_annotation.tsv"` |
-| `cr`          | character | Path to the GATK denoised copy ratio file with extension `.denoisedCR.tsv`                         | `"data/sample.denoisedCR.tsv"`         |
-| `ballele`     | character | Path to the B-allele file (from DRAGEN, GATK, or other source). See `aitype` for required columns. | `"data/sample.tumor.baf.gz"`           |
-| `ai_binsize`  | numeric   | Bin size for AI plot (default: 100,000)                                                            | `100000`                               |
-| `cov_binsize` | numeric   | Bin size for coverage plot (default: 100,000)                                                      | `100000`                               |
-| `whitelist`   | character | Path to whitelist file for regions to include                                                      | `"data/whitelist.txt"`                 |
-| `gender`      | character | Sample gender (`"male"` or `"female"`)                                                             | `"female"`                             |
-| `out_dir`     | character | Output directory for plot                                                                          | `"results/"`                           |
-| `prefix`      | character | Sample ID or output prefix                                                                         | `"Sample1"`                            |
-| `aitype`      | character | Type of allelic imbalance data: `"gatk"`, `"dragen"`, or `"other"`.                                | `"dragen"`                             |
-
-#### 5. Generating AI segment quality file.
-
-``` r
-BafQC(
-    annofile = paste0(out_dir,"/",prefix,"_CNV_annotation.tsv"),
-    out_dir = out_dir,
-    prefix = prefix)
-```
-
-##### Parameters for `BafQC`
-
-| Parameter  | Type      | Description                                                    | Example Value                          |
-|------------|-----------|----------------------------------------------------------------|----------------------------------------|
-| `annofile` | character | Path to the CNV annotation file (e.g., \*\_CNV_annotation.tsv) | `"results/Sample1_CNV_annotation.tsv"` |
-| `out_dir`  | character | Output directory for the QC summary file                       | `"results/"`                           |
-| `prefix`   | character | Prefix for the QC output file                                  | `"Sample1"`                            |
+------------------------------------------------------------------------
 
 ## Prepare input files
 
-1.  Run GATK in tumor-only mode by default parameters. Below is a
-    summary of the GATK tumor-only mode command used in our pipeline.
-    Please see the [GATK website](https://gatk.broadinstitute.org/) for
-    details. Files will be used in XploR is sample.counts,
-    sample.called.seg, sample.allelic_counts and sample.denoisedCR.tsv.
-2.  The allelic count file also could generate by other software like
-    DRAGEN or samtools.
+### 1. GATK (tumor-only) outputs
 
-##### Supporting allelic count file format
+Run the GATK somatic CNV workflow in tumor-only mode (read-count PoN).
+The settings used in our WES production pipeline (GATK 4.2.2.0) were:
 
-| aitype parameter value | software              | minimum columns                                                        | File extention                      |
-|------------------------|-----------------------|------------------------------------------------------------------------|-------------------------------------|
-| `dragen`               | Illumina DRAGEN       | contig, start, refAllele, allele2, allele1Count,allele2Count           | `"sample..tumor.ballele.counts.gz"` |
-| `gatk`                 | GATK                  | CONTIG, POSITION, ALT_COUNT, REF_COUNT, REF_NUCLEOTIDE, ALT_NUCLEOTIDE | `"sample.allelic_counts"`           |
-| `other`                | Other (e.g. samtools) | CONTIG, POSITION, ALT_COUNT, REF_COUNT, REF_NUCLEOTIDE, ALT_NUCLEOTIDE | `""`                                |
-
-## Prepare Reference Files
-
-### Panel of normal reference
-
-A Panel of Normals (PON) is required and should be generated using GATK,
-DRAGEN, or any other software capable of producing allelic count files.
-
-> **Note:** Male and female PON files need to be generated separately.
-
-#### A. Whitelist, Blacklist, and Detectable Boundary Files
-
-These files are generated from the PON HD5 file (from GATK), a cytoband
-file, and gender information. They are essential for downstream
-processing and include:
-
-- **Blacklist BED:** Regions to exclude
-- **Whitelist BED:** Regions to include
-- **Detectable Edge File:** Defines detectable boundaries
-
-These files are created based on the GATK Panel of Normals.  
-See the function documentation in R: `?PonProcess` or
-`help("PonProcess", package = "XploR")`.
-
-**Example usage:**
-
-``` r
-PonProcess(
-  pon_file = pon_hdh5_file,
-  blacklist_bed = output_blacklist_bed,
-  whitelist_bed = output_whitelist_bed,
-  cytoband = cytoband,
-  detectable_edge = output_detectable_edge,
-  gender = gender
-)
+``` bash
+gatk CollectReadCounts -L preprocessed.interval_list --input tumor.bam --reference ref.fa \
+     --format TSV --interval-merging-rule OVERLAPPING_ONLY --output sample.counts
+gatk CollectAllelicCounts -L snp.interval_list --input tumor.bam --reference ref.fa \
+     --minimum-base-quality 20 --output sample.allelic_counts
+gatk DenoiseReadCounts --input sample.counts --count-panel-of-normals cnv.pon.hdf5 \
+     --standardized-copy-ratios sample.standardizedCR.tsv --denoised-copy-ratios sample.denoisedCR.tsv
+gatk ModelSegments --denoised-copy-ratios sample.denoisedCR.tsv --allelic-counts sample.allelic_counts \
+     --output out --output-prefix sample          # + non-default settings, see below
+gatk CallCopyRatioSegments --input out/sample.cr.seg --output sample.called.seg
 ```
 
-#### B.Panel of Normals Based on Allelic Count Files
+`ModelSegments` non-default settings in our pipeline:
+`--minimum-total-allele-count-case 0`,
+`--minimum-total-allele-count-normal 30`,
+`--genotyping-homozygous-log-ratio-threshold -10.0`,
+`--genotyping-base-error-rate 0.05`,
+`--maximum-number-of-segments-per-chromosome 1000`,
+`--kernel-variance-copy-ratio 0.3`,
+`--kernel-variance-allele-fraction 0.2`,
+`--number-of-changepoints-penalty-factor 5`,
+`--minor-allele-fraction-prior-alpha 25`,
+`--smoothing-credible-interval-threshold-{copy-ratio,allele-fraction} 3.0`.
+`CallCopyRatioSegments` used the neutral bounds 0.9–1.1 and z-score
+thresholds of 2.0. Please see the [GATK
+website](https://gatk.broadinstitute.org/).
 
-The ai_pon_file should be a text file listing the paths to normal
-allelic count files generated by GATK, DRAGEN, or other software.
+Files that XploR reads:
 
-You can process these files to generate the PON reference for allelic
-imbalance using:
+| Argument | File                    | Description                                                                                        |
+|----------|-------------------------|----------------------------------------------------------------------------------------------------|
+| `cov`    | `sample.counts`         | GATK read counts (`CONTIG, START, END, COUNT`)                                                     |
+| `cr`     | `sample.denoisedCR.tsv` | denoised log2 copy ratio per interval (`LOG2_COPY_RATIO`)                                          |
+| `seg`    | `sample.called.igv.seg` | GATK called copy-ratio segments (`Sample, Chromosome, Start, End, Num_Probes, Call, Segment_Mean`) |
+| `ai`     | allelic counts          | per-SNP ref/alt counts; see below                                                                  |
+
+### 2. Allelic count files (`aitype`)
+
+| `aitype` | Software                    | Required columns                                                                                     | Typical name                     |
+|----------|-----------------------------|------------------------------------------------------------------------------------------------------|----------------------------------|
+| `gatk`   | GATK `CollectAllelicCounts` | `CONTIG, POSITION, REF_COUNT, ALT_COUNT, REF_NUCLEOTIDE, ALT_NUCLEOTIDE`                             | `sample.allelic_counts`          |
+| `dragen` | Illumina DRAGEN             | `contig, start, stop, refAllele, allele1, allele2, allele1Count, allele2Count, allele1AF, allele2AF` | `sample.tumor.ballele.counts.gz` |
+| `other`  | e.g. samtools-based         | tab-separated with header: `Chromosome, Pos, REF_COUNT, ALT_COUNT`                                   | –                                |
+
+SNPs are filtered to total depth ≥ `minsnpcov` (20) and both alleles
+observed. Use a population-SNP list for the SNP positions (we used
+common SNPs with AF \> 0.1). Chromosome names are expected **without**
+the `chr` prefix.
+
+### 3. Sex
+
+Provide `gender = "female"` or `"male"`. If it is unknown, use
+`gender = "unknown"` – `Runcheckgender()` (or `RunAIsegmentation`)
+infers sex from X versus autosome baseline coverage (male if X ≤
+autosome / `genderratio`, default 1.5). If the stated sex differs from
+the coverage-inferred one, the stated sex is used and the X segments are
+re-centred.
+
+------------------------------------------------------------------------
+
+## Prepare reference files
+
+> **Male and female references are built separately.** If you analyse
+> FFPE specimens, include FFPE normals in the PoNs (our production PoNs
+> mix FF and FFPE normals).
+
+### A. GATK read-count PoN → whitelist / blacklist / detectable edges
+
+Create the GATK panel of normals (`CreateReadCountPanelOfNormals`) per
+sex. `PonProcess()` converts the HDF5 PoN into
+
+- **whitelist BED** – intervals retained in the PoN,
+- **blacklist BED** – intervals removed by GATK,
+- **detectable-edge file** – first/last detectable cytoband of each
+  chromosome arm (used for ISCN annotation).
 
 ``` r
-PONAIprocess(
-  ai_pon_file = ai_pon_file,
-  aitype = "GATK",
-  minsnpcov = 20,
-  output = "/Pathtoresults",
-  prefix = "PONAI",
-  maxgap = 2000000,
-  maxbinsize = 5000000,
-  minbinsize = 500000,
-  snpnum = 30,
-  gender = "female"
-)
+PonProcess(pon_file = "gatk.pon.hdf5",
+           blacklist_bed = "blacklist.bed", whitelist_bed = "whitelist.bed",
+           cytoband = cytoband, detectable_edge = "edge.txt", gender = "female")
 ```
 
-##### Parameters for `PONAIprocess`
+### B. Allelic PoN (`PONAIprocess`)
 
-| Parameter     | Type      | Description                                                                         | Example Value            |
-|---------------|-----------|-------------------------------------------------------------------------------------|--------------------------|
-| `ai_pon_file` | character | Path to a text file listing PoN AI file paths (one per line)                        | `"pon_ai_file_list.txt"` |
-| `aitype`      | character | Type of AI input file (`"gatk"`, `"dragen"`, or `"other"`), passed to `ReadPonAI()` | `"gatk"`                 |
-| `minsnpcov`   | integer   | Minimum SNP coverage to include a site in the AI calculation                        | `20`                     |
-| `maxgap`      | numeric   | Maximum allowed gap between SNPs within a bin (in base pairs)                       | `1000000`                |
-| `maxbinsize`  | numeric   | Maximum allowed bin size (in base pairs)                                            | `5000000`                |
-| `minbinsize`  | numeric   | Minimum allowed bin size (in base pairs)                                            | `500000`                 |
-| `snpnum`      | integer   | Target number of SNPs per bin                                                       | `30`                     |
-| `output`      | character | Output directory for the processed PoN AI Rdata file                                | `"results/"`             |
-| `prefix`      | character | Prefix for the output file                                                          | `"PON"`                  |
-
-#### Gene annotation reference:
-
-Gene annotation can be obtained from various sources (e.g., Ensembl,
-UCSC, Gencode, RefSeq). An example file is included with the package:
+`ai_pon_file` is a text file listing one normal allelic-count file per
+line (GATK, DRAGEN or other format; sample ID is taken from the file
+name). `PONAIprocess()` bins the normals exactly like tumors, stores the
+per-bin normal BAF/MAF distributions (`pon_ref`) and estimates the
+depth-stratified beta-binomial over-dispersion (`theta_fit`).
 
 ``` r
-gene <- system.file("extdata", "RefSeqCurated.genePred.gene_region.txt", package = "XploR")
-head(read.table(gene, header = TRUE, sep = "\t"))
+PONAIprocess(ai_pon_file = "pon_ai_files.txt", aitype = "gatk", gender = "female",
+             output = "pon_dir", prefix = "XploR_PON_WES_female")   # -> XploR_PON_WES_female_PON_AI.Rdata
 ```
 
-#### Cytoband annotation reference:
+| Parameter                                                                | Default                   | Description                                                  |
+|--------------------------------------------------------------------------|---------------------------|--------------------------------------------------------------|
+| `minsnpcov`                                                              | 20                        | minimum SNP depth                                            |
+| `maxgap` / `minbinsize` / `maxbinsize` / `snpnum`                        | 2 Mb / 0.5 Mb / 5 Mb / 30 | binning of normal SNPs (production PoN used the same values) |
+| `targetbins`, `minrowsperstratum`, `minuniquebins`, `maxbins`, `minbins` | 8, 2000, 100, 10, 3       | choice of the number of depth strata for θ                   |
+| `thetamin`, `thetamax`                                                   | 0, 0.2                    | clamp of the dispersion estimate                             |
 
-Cytoband annotation files are typically downloaded from UCSC. An example
-file is included:
+### C. Annotation resources
+
+Cytoband (UCSC `cytoBand`) and gene region files are shipped in
+`inst/extdata` (hg19 / RefSeq curated):
 
 ``` r
 cytoband <- system.file("extdata", "hg19_cytoBand.dat", package = "XploR")
-head(read.table(cytoband, header = TRUE, sep = "\t"))
+gene     <- system.file("extdata", "RefSeqCurated.genePred.gene_region.txt", package = "XploR")
 ```
+
+------------------------------------------------------------------------
+
+## Run XploR step by step
+
+### 1. Segmentation with allelic imbalance — `RunAIsegmentation()`
+
+``` r
+RunAIsegmentation(
+  seg = seg, cov = cov, cr = cr, ai = ai, ai_pon = ai_pon,
+  gender = "female", sampletype = "ffpe",          # "ff" or "ffpe"
+  aitype = "gatk", out_dir = out_dir, prefix = prefix)
+```
+
+Main arguments (all others: [Advanced
+parameters](#advanced-parameters)):
+
+| Parameter                                                  | Default                              | Description                                                                                                                                   |
+|------------------------------------------------------------|--------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------|
+| `seg`, `cov`, `cr`, `ai`, `ai_pon`                         | required                             | input files described above and the allelic PoN `.Rdata`                                                                                      |
+| `gender`                                                   | required                             | `"male"`, `"female"` or `"unknown"`                                                                                                           |
+| `sampletype`                                               | required                             | `"ff"` or `"ffpe"`; selects the default coverage-noise QC cutoffs (below)                                                                     |
+| `aitype`                                                   | `"gatk"`                             | allelic count format: `"gatk"`, `"dragen"`, `"other"`                                                                                         |
+| `segmethod`                                                | `"cbs"`                              | `"cbs"` (recommended) or `"merge"` (rule-based stepwise merge)                                                                                |
+| `cbssmooth`                                                | `"yes"`                              | smooth outlier bins before CBS                                                                                                                |
+| `mergecov` / `mergecovminsize`                             | 0.05 / 500 000                       | merge adjacent GATK segments with segment-mean difference ≤ `mergecov` and same call; drop/merge segments smaller than `mergecovminsize`      |
+| `snpmin`                                                   | 4                                    | minimum informative SNPs (segments need `snpminfactor × snpmin`, default 8, to be PASS)                                                       |
+| `mergeai`                                                  | 0.05                                 | MAF difference threshold of `"merge"` mode                                                                                                    |
+| `minsnpcov`                                                | 20                                   | minimum SNP depth                                                                                                                             |
+| `snpnum` / `minbinsize` / `maxbinsize` / `maxgap`          | 20 / 500 000 / 1 000 000 / 2 000 000 | MAF binning: ~`snpnum` SNPs per bin spanning 0.5–1 Mb, split at gaps                                                                          |
+| `bafminproportion` / `bafminseparationsd`                  | 0.3 / 1.1                            | peak weight and separation (in SD) needed for a two-peak BAF model                                                                            |
+| `mafqcweightcutoff`                                        | 0.35                                 | minimum weight of the main MAF component for PASS                                                                                             |
+| `covmadcutoff1` / `covmadcutoff2`                          | `NULL` → by `sampletype`             | coverage MAD ≥ cutoff1 fails; cutoff2 ≤ MAD \< cutoff1 fails if the coverage track has \> 1 peak. Defaults: **ff 0.8 / 0.3, ffpe 1.0 / 0.35** |
+| `covminvalleydrop` / `covminproportion` / `covminpeakdiff` | 0.1 / 0.2 / 0.5                      | peak detection of the coverage track in QC                                                                                                    |
+
+Output: `<prefix>_GATK_AI_segment.tsv` and `BAF_screenshots/`
+(tumor-vs-normal BAF densities per segment).
+
+### 2. Purity/ploidy model and calls — `RunModelLikelihood()`
+
+``` r
+RunModelLikelihood(
+  seg = file.path(out_dir, paste0(prefix, "_GATK_AI_segment.tsv")),
+  out_dir = out_dir, prefix = prefix, gender = "female",
+  modelminprobes = 20, modelminAIsize = 5e6, minsf = 0.4, callcov = 0.3, thread = 6)
+```
+
+| Parameter                                | Default      | Description                                                                 |
+|------------------------------------------|--------------|-----------------------------------------------------------------------------|
+| `modelminprobes`                         | 20           | minimum informative SNPs for a segment to be used in model fitting          |
+| `modelminAIsize`                         | 5 000 000    | minimum segment size used in model fitting (our production runs used 10 Mb) |
+| `minsf`                                  | 0.4          | smallest diploid-coverage scale factor accepted for the final model         |
+| `callcov`                                | 0.3          | CNF deviation that triggers re-assignment of discordant coverage/AI calls   |
+| `lambda` / `gamma` / `epsilon`           | 1 / 1 / 0.01 | parsimony-prior decay, prior weight, beta-likelihood epsilon                |
+| `sfmin`, `sfmax`, `sflength`             | 0.3, 3, 55   | scale-factor (μ) grid                                                       |
+| `puritymin`, `puritymax`, `puritylength` | 0.1, 1, 30   | purity (ρ) grid                                                             |
+| `thread`                                 | 4            | number of worker processes                                                  |
+| `XploR_path`                             | `NULL`       | path to a source checkout (when XploR is not installed in the workers)      |
+
+Output: model tables, plots and `<prefix>_final_calls.tsv`
+([Output](#output)).
+
+### 3. Annotation — `AnnotateSegments()`
+
+``` r
+AnnotateSegments(input = file.path(out_dir, paste0(prefix, "_final_calls.tsv")),
+                 out_dir = out_dir, prefix = prefix,
+                 cytoband = cytoband, whitelist_edge = edge_file, gene = gene)
+```
+
+`iscngap` (default 5 000 000) is the distance to a telomere/centromere
+below which an event is described as arm-/chromosome-level.
+
+### 4. Plot — `RunPlotCNV()`
+
+``` r
+RunPlotCNV(seg = file.path(out_dir, paste0(prefix, "_CNV_annotation.tsv")),
+           cr = cr, ballele = ai, whitelist = whitelist_bed, gender = "female",
+           ai_binsize = 100000, cov_binsize = 100000,
+           out_dir = out_dir, prefix = prefix, aitype = "gatk")
+```
+
+### 5. Quality control — `BafQC()`
+
+``` r
+BafQC(annofile = file.path(out_dir, paste0(prefix, "_CNV_annotation.tsv")), out_dir = out_dir, prefix = prefix)
+```
+
+| Parameter            | Default | Description                                                             |
+|----------------------|---------|-------------------------------------------------------------------------|
+| `passpercentcutoff`  | 0.9     | a chromosome passes if ≥ 90 % of its length is in PASS segments         |
+| `mediansegcutoff`    | 9       | sample fails if the median number of segments per chromosome is greater |
+| `medianmadcutoff`    | 0.6     | sample fails if the median coverage MAD is greater                      |
+| `failchrcountcutoff` | 2       | sample fails if more chromosomes fail                                   |
+
+`SummarizeMapQC()` additionally summarises DRAGEN mapping/coverage
+metrics.
+
+------------------------------------------------------------------------
+
+## FF versus FFPE samples
+
+FFPE DNA gives noisier, often multi-modal coverage (fragmentation,
+GC/length bias, artefacts). XploR therefore:
+
+1.  measures **coverage noise per segment** (MAD of the denoised log2
+    ratio and the number of coverage peaks) and marks noisy segments
+    `FAILED` so that they do not drive purity/ploidy estimation,
+2.  uses `sampletype`-specific default cutoffs: **FF**
+    `covmadcutoff1/2 = 0.8/0.3`, **FFPE** `1.0/0.35`,
+3.  expects PoNs (GATK and allelic) that contain normals processed the
+    same way – use FFPE normals in the PoN when analysing FFPE.
+
+Cutoffs can be overridden with `covmadcutoff1`/`covmadcutoff2`. The
+sample-level `BafQC()` thresholds are the same for FF and FFPE.
+
+------------------------------------------------------------------------
 
 ## Algorithm
 
-### Binning Strategy for allelic count Data
+A full step-by-step description with equations is in the manuscript
+methods; the core ideas are:
 
-The `BinMaf` function implements a flexible binning strategy for minor
-allele frequency (MAF) data, supporting both tumor samples and panels of
-normal (PoN) samples. The binning can be performed using either a fixed
-number of SNPs per bin with additional criteria to handle genomic gaps
-and bin size limits. Within each bin, Gaussian mixture modeling (GMM) is
-applied to identify clusters in the MAF distribution.
+1.  **Sex check and coverage QC** – baseline coverage per segment; X
+    vs. autosome ratio; per-segment MAD and peak count.
 
-**Key features:**
+2.  **Merge GATK segments** by size ladder (1 kb → `mergecovminsize`)
+    when segment means differ ≤ `mergecov` and the calls agree.
 
-- **Flexible binning:**  
-  Bins are created for each chromosome by grouping consecutive SNPs
-  until one of the following conditions is met:
-  - The number of SNPs in the bin reaches a specified target (e.g., 20
-    SNPs per bin).
-  - The genomic span of the bin exceeds a maximum bin size (e.g.,
-    2,000,000 bp).
-  - The gap between consecutive SNPs exceeds a maximum allowed gap
-    (e.g., 1,000,000 bp).
-  - The bin size is at least the specified minimum size (e.g., 500,000
-    bp).
+3.  **Bin the SNPs**: SNPs inside each segment form bins of about
+    `snpnum` SNPs spanning `minbinsize`–`maxbinsize` and never crossing
+    a gap \> `maxgap`.
 
-**This strategy ensures that bins are of consistent size and SNP
-content, while avoiding the inclusion of widely separated SNPs in the
-same bin, and is robust for both tumor and normal samples.**
+4.  **Bin MAF**: SNP MAFs are logit-transformed (`logit(2·MAF)`), a
+    Gaussian mixture (`mclust`, 1–5 components, BIC) is fitted, close
+    components (\< 0.02) are merged and the **dominant component** gives
+    the bin MAF and its weight.
 
-### Segmentation of MAF track
+5.  **Allelic breakpoints**: circular binary segmentation (DNAcopy) on
+    the bin-MAF track (weights, optional smoothing, minimum width 3
+    bins), then rule-based merging of small/similar segments (\|ΔMAF\| ≤
+    0.03, \< 1 Mb, \< 5 bins …) and a BAF-peak cross-check for MAF \<
+    0.1. Segments are re-estimated from all their SNPs.
 
-In addition to CBS (Circular Binary Segmentation), our pipeline supports
-a “merge” mode for segmentation based on minor allele frequency (MAF)
-values. While CBS is the default and recommended strategy, “merge” mode
-offers a step-wise, rule-based approach to combine adjacent MAF
-segments.
+6.  **PoN refinement of MAF** (balanced vs. imbalanced): tumor BAF in
+    each segment is compared with the BAF of the PoN in the same bins. A
+    KDE peak test and a constrained symmetric two-component Gaussian
+    mixture (BIC gain, n-matched resampling of normals) decide whether
+    the segment is balanced (MAF → 0.5) or imbalanced (MAF = 0.5 − d).
 
-**Step-wise Merging Strategy:**
+7.  **Dispersion**: `θ` (from the PoN, per depth stratum) gives the beta
+    precision of the segment `K = d / (1 + (d − 1)θ) − 1` for median SNP
+    depth `d`.
 
-- The process begins with a minimal SNP counts, which is incrementally
-  increased until reaching the final SNP count defined by “snpmin”.
-- At each round, the following steps are performed:
-  1.  **Remove Small Segments:** Discard all segments smaller than the
-      current minimum SNP count.
-  2.  **Merge Adjacent Segments:** Evaluate and merge adjacent segments
-      if the difference in segment MAF values is less than or equal to
-      the `mergeai` parameter (user-specified MAF difference threshold).
+8.  **Likelihood grid**: for each scale factor μ and purity ρ, the
+    coverage-implied total copy number range for ccf ∈ \[0.2, 1\] is
+    computed; for every (major, minor) in that range the expected MAF is
 
-**Note:**  
-- CBS segmentation remains the default and is generally recommended for
-most workflows.  
-- The “merge” mode is useful for certain applications where a
-rule-based, stepwise merging of MAF segments is preferred.
+    `MAF_exp = [(1 − ρ) + ρ(ccf·minor + 1 − ccf)] / [2(1 − ρ) + ρ(ccf(major + minor) + 2(1 − ccf))]`
 
-### MAF Bias Correction Using Panel of Normal (PoN) Allelic Counts
+    and the segment likelihood is
+    `Beta(MAF; K·MAF_exp + ε, K(1 − MAF_exp) + ε) × prior^γ`, with a
+    parsimony prior `exp(−λ · difficulty(major, minor))`.
 
-To address systematic MAF bias, XploR incorporates a locus-specific
-reference built from a panel of normal (PoN) allelic count files. For
-each tumor segment, the per-SNP BAF values within the segment are
-extracted, and the segment is overlapped with the PoN to obtain the
-corresponding distribution of normal MAFs. The combined information is
-then used to evaluate whether the segment behaves like a balanced
-diploid region or reflects true allelic imbalance.
+9.  **Model selection**: models are ranked by total log-likelihood; an
+    elbow defines “Tier-1” models. Their calls are refined and scored by
+    the distance of coverage-based CNF to integer CN (diploid and
+    non-diploid segments separately); PELT change-point clustering
+    groups models of equal score; ranking = likelihood group → diploid
+    distance group → non-diploid distance group → \|ploidy − 2\| →
+    likelihood → higher purity.
 
-The tumor BAF distribution is assessed using a mixture-model and
-density-based framework, which distinguishes single-peak, near-0.5
-distributions from segments showing clear deviation or multiple peaks.
-Only segments classified as balanced undergo correction: the segment
-mean MAF is transformed onto the logit scale, centered using the median
-MAF from the PoN at that locus, and transformed back, with values capped
-at 0.5. Segments demonstrating allelic imbalance retain their original
-MAF so that true biological signal is preserved.
+10. **Call refinement**: purity-corrected CNF/MAF, re-assignment of
+    discordant segments, CN-LOH check, CCF from coverage and from
+    allelic ratio, `CN_Mix` flag.
 
-### Purity and diploid coverage scale factor estimation
+If no autosomal PASS segment ≥ 10 Mb has MAF ≤ 0.43, the sample is
+modelled from coverage only (`Coverage`; or `Diploid` if the largest
+\|segment mean\| \< 0.2).
 
-#### Estimate a **Beta–Binomial Over-Dispersion** Parameter $\theta$ from a Panel of Normals (PoN)
+### ISCN rules
 
-To accurately model over-dispersion in minor allele frequency (MAF)
-data, we estimate a beta-binomial dispersion parameter ($\theta$) using
-a panel of normal (PoN) samples. This allows us to account for
-extra-binomial variation and improves the likelihood calculation for
-each segment.
+All segments are reported with start/end cytobands. Where a segment is
+within `iscngap` (5 Mb) of the telomere and centromere of a *detectable*
+arm, only the arm (or, if both arms, the chromosome) is reported.
+Acrocentric chromosomes (13, 14, 15, 21, 22) are treated by q arm only.
 
-For each bin $b$ and depth stratum:
-
-- **Observed variance across normals:**
-
-$$
-  v_b = \mathrm{Var}_s(p_{sb})
-$$ - **Binomial expectation:**
-
-$$
-  m_b = \mathbb{E}_s\left[\frac{p_{0b}(1-p_{0b})}{D_{sb}}\right]
-      \approx p_{0b}(1-p_{0b}) \cdot \mathrm{mean}_s\left(\frac{1}{D_{sb}}\right)
-$$
-
-- **Representative depth in that (bin, stratum):**
-
-$$
-  \tilde d_b = \mathrm{median}_s(D_{sb})
-$$
-
-- **Moment estimator of $\theta$ per (bin, stratum):**
-
-$$
-  \widehat{\theta}_{b} = \max\left(\frac{v_b/m_b - 1}{\tilde d_b - 1},\ 0\right)
-$$
-
-Within each **depth stratum**, we take a robust center (median) of
-$\widehat{\theta}_b$ to obtain $\theta$ for that stratum.
-
-where:
-
-- $p_{sb}$: MAFs of per sample $s$ per bin $b$
-- $p_{0b}$: Reference (PoN) mean MAF for bin $b$
-- $D_{sb}$: Median depth for sample $s$ in bin $b$
-- $v_b$: Observed variance of MAF across samples in bin $b$
-- $m_b$: Expected binomial variance for bin $b$
-- $\tilde d_b$: Representative (median) depth in bin $b$
-- $\widehat{\theta}_b$: Estimated over-dispersion for bin $b$
-- $\theta$: Final over-dispersion parameter for the depth stratum
-
-#### Prior assignment based on parsimony principle
-
-Priors are assigned to each potential copy number combination based on
-the **principle of parsimony**, which favors simpler (biologically less
-complex) allele configurations. The biological difficulty level reflects
-the number of steps required to reach a given allele combination from
-the baseline diploid state (1,1), where each step represents either a
-gain or loss of one allele.
-
-- **Baseline State:** The diploid state (1,1) is assigned a difficulty
-  level of 1.
-- **Single-Step Changes:** Combinations reachable from (1,1) in one step
-  (single gain or loss) are assigned a difficulty level of 2.
-- **Two-Step Changes:** Combinations requiring two steps (e.g., loss
-  then gain, or two sequential gains) receive a difficulty level of 3.
-- **Three-, Four-, Five-Step Changes:** Difficulty levels increase with
-  the number of steps, up to 6 for the most complex.
-- **Special Considerations:**
-  - **Whole Chromosome Duplication:** Combinations like (2,2) are
-    assigned higher difficulty due to their rarity.
-  - **Sequential Gains:** Combinations with sequential gains of the same
-    chromosome (e.g., (3,1)) are considered less difficult than those
-    involving loss followed by gain (e.g., (2,0)). The prior for each
-    allele combination is calculated using an exponential decay function
-    controlled by a decay rate parameter λ. prior = exp(-λ × Bio_diff)
-    where **Bio_diff** is the assigned biological difficulty score for
-    the copy number configuration.
-
-#### Tumor Copy Number Estimation
-
-For each genomic segment, the model computes a range of possible
-tumor-specific copy numbers (`CN_tumor`) that could result from observed
-data under different cancer cell fractions (ccf):
-
-- **Tumor Copy Number Formula:**
-
-$$
-CN_{tumor} = \frac{C_i \times 2 / (\mu \times 100) - (1 - \rho) \times 2 - \rho \times (1 - ccf) \times 2}{\rho \times ccf}
-$$
-
-where:
-
-- $C_i$: Observed segment copy number
-
-- $\mu$: Diploid coverage scale factor
-
-- $\rho$: Tumor purity
-
-- $ccf$: Cancer cell fraction
-
-- **Combination Generation:**  
-  For each potential tumor CN, all feasible major and minor allele
-  combinations are generated and filtered based on biological
-  plausibility.
-
-- **CCF Value Calculation:**  
-  For non-diploid segments, CCF is calculated; for diploid segments, it
-  is set as NA.
-
-#### Likelihood Calculation
-
-- **MAF Likelihood:**  
-  For each combination, the B allele frequency likelihood is computed
-  using the beta distribution, parameterized by $\alpha$ and $\beta$,
-  derived from the expected MAF:
-
-$$
-\mathrm{Beta}(\alpha, \beta)
-$$
-
-where:
-
-- $\alpha = K \times \mathrm{BAF} + \epsilon$
-
-- $\beta = K \times (1 - \mathrm{BAF}) + \epsilon$
-
-- $K$: Beta-binomial precision parameter, estimated for each segment
-  based on local read depth and the over-dispersion parameter (see
-  below).
-
-- $\epsilon$: Small positive value for numerical stability
-
-- **Estimation of $K$:**
-
-For each segment, $K$ is calculated as:
-
-$$
-K = \frac{\text{depth}}{1 + (\text{depth} - 1) \cdot \theta} - 1
-$$
-
-where:
-
-- $\text{depth}$: Median SNP depth for the segment
-
-- $\theta$: Beta-binomial over-dispersion parameter, estimated from the
-  panel of normals (PoN) for the corresponding depth stratum
-
-- **Posterior Likelihood:**  
-  The posterior likelihood for each combination incorporates both the
-  BAF likelihood and the prior, weighted by a factor $\gamma$:
-
-$$
-\text{Posterior Likelihood} = \text{MAF Likelihood} \times (\text{Prior})^\gamma
-$$
-
-where:
-
-- $\text{MAF Likelihood}$: Likelihood of the observed minor frequency
-  under the current model  
-- $\text{Prior}$: Prior probability assigned to the allele combination
-  based on biological plausibility  
-- $\gamma$: Weighting factor controlling the influence of the prior in
-  the posterior calculation
-
-#### Assigning Calls for Each Segment
-
-The `SelectCallpersegment()` function refines and selects the most
-likely allele combinations for each genomic segment, handling both
-clonal and subclonal events, and incorporates coverage differences and
-prior knowledge.
-
-- **Initialization and Preprocessing:**
-  - Replace any zero BAF likelihoods with a minimum likelihood value to
-    ensure all terms contribute meaningfully.
-  - Compute expected coverage for each model and the difference
-    (`cov_diff`) from observed coverage.
-- **Selection of Top Likelihood Models:**
-  - For each segment, identify the top two models with the highest MAF
-    likelihoods.
-  - If a subclonal event is likely (e.g., the second-ranked model has
-    ccf \> 0.3 and comparable likelihood), select it as a subclonal
-    event.
-  - If both major and minor copy numbers are equal, selection is based
-    on `cov_diff`.
-- **Handling Models with `minor = 0`:**
-  - For segments with `minor = 0`, where MAF likelihood is unreliable,
-    select the model with the smallest `cov_diff`.
-  - Ensure consistency in selection for both `minor = 0` and `minor ≠ 0`
-    cases.
-- **Post-Processing:**
-  - Calculate and store the log-transformed likelihood value
-    (`log_MAF_likelihood`) for each selected model.
+------------------------------------------------------------------------
 
 ## Output
 
-#### Segmentation output
+All files are written to `out_dir` and start with `<prefix>`.
 
-sample_GATK_AI_segment.tsv ( Generared by `?RunAIsegmentation` function)
+| File                                                                       | Produced by                            | Content                                               |
+|----------------------------------------------------------------------------|----------------------------------------|-------------------------------------------------------|
+| `_GATK_AI_segment.tsv`                                                     | `RunAIsegmentation`                    | final segments with MAF, QC flags, `K`                |
+| `BAF_screenshots/*.png`                                                    | `RunAIsegmentation`                    | tumor vs normal BAF density per segment               |
+| `_likelihood_raw.tsv`                                                      | `RunModelLikelihood`                   | all states × all (μ, ρ)                               |
+| `_top_likelihood_calls.tsv`                                                | `RunModelLikelihood`                   | best state per segment per (μ, ρ)                     |
+| `_Models_likelihood.tsv`                                                   | `RunModelLikelihood`                   | model table (likelihood, distances, ploidy, clusters) |
+| `_refined_tier1model_calls.tsv`                                            | `RunModelLikelihood`                   | refined calls of all Tier-1 models                    |
+| `_Models_dis.tsv`                                                          | `RunModelLikelihood` (`Coverage` mode) | distance-to-integer vs purity                         |
+| `_final_calls.tsv`                                                         | `RunModelLikelihood` / `RerunCNV`      | **final calls**                                       |
+| `_CNV_annotation.tsv`                                                      | `AnnotateSegments`                     | final calls + ISCN + genes                            |
+| `_CNV_plot.png`                                                            | `RunPlotCNV`                           | genome-wide CN / BAF / CCF / QC                       |
+| `_PASS_STAT_chr.txt`, `_sample_qc.txt`                                     | `BafQC`                                | chromosome- and sample-level QC                       |
+| `_gender.txt`                                                              | `Runcheckgender`                       | inferred sex                                          |
+| model plots (`*_likelihood_dot_plot.png`, `*_Modelplot.png`, Tier-1 plots) | `RunModelLikelihood`                   | model selection diagnostics                           |
 
-| Column           | Type      | Description                                                                             | Example_value |
-|------------------|-----------|-----------------------------------------------------------------------------------------|---------------|
-| Sample           | character | Sample identifier                                                                       | `Sample1`     |
-| Chromosome       | character | Chromosome name                                                                         | `1`           |
-| Start            | integer   | Start position (base pair)                                                              | `123456`      |
-| End              | integer   | End position (base pair)                                                                | `234567`      |
-| Num_Probes       | integer   | Number of probes/SNPs in the segment                                                    | `25`          |
-| Segment_Mean     | numeric   | Segment mean (log2 ratio) from CNV analysis                                             | `0.42`        |
-| gatk_SM_raw      | numeric   | Raw segment mean from GATK                                                              | `0.38`        |
-| gatk_count       | integer   | Number of counts in GATK segment                                                        | `30`          |
-| gatk_baselinecov | numeric   | The GATK baseline is an intermediate value calculated using gatk_SM_raw and gatk_count. | `100.5`       |
-| gatk_gender      | character | Gender as reported by GATK                                                              | `female`      |
-| pipeline_gender  | character | Gender as used in pipeline                                                              | `female`      |
-| MAF              | numeric   | Minor allele frequency for the segment                                                  | `0.21`        |
-| MAF_Probes       | integer   | Number of probes used to calculate MAF                                                  | `18`          |
-| MAF_gmm_G        | integer   | Number of GMM clusters in MAF distribution                                              | `2`           |
-| MAF_gmm_weight   | numeric   | Mixture weight of the main GMM cluster                                                  | `0.85`        |
-| size             | integer   | Segment size in base pairs                                                              | `111111`      |
-| balance_tag      | character | Balance test result ( `balanced` or `imblalanced` )                                     | `balanced`    |
-| BreakpointSource | character | Source of breakpoint (`GATK` or `Postprocess`)                                          | `GATK`        |
-| FILTER           | character | Quality tag for the segment (`PASS` or `FAILED`)                                        | `PASS`        |
-| depth            | numeric   | Median read depth of the segment                                                        | `80`          |
-| depth_bin        | numeric   | Read depth group for assigning theta                                                    | `1`           |
-| theta            | numeric   | Beta–Binomial Over-Dispersion estimated based on depth                                  | `0`           |
-| K                | numeric   | Beta-binomial precision parameter estimated based on depth and theta                    | `80`          |
+#### Segmentation output — `_GATK_AI_segment.tsv`
 
-#### Raw likelihood results under each configuration
+| Column                                             | Description                                                                                                           |
+|----------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------|
+| `Sample`, `Chromosome`, `Start`, `End`, `size`     | segment coordinates (bp)                                                                                              |
+| `Num_Probes`                                       | exome intervals (apportioned from the GATK segment by size when a segment was split)                                  |
+| `Segment_Mean`                                     | log2 copy-ratio segment mean (X re-centred if sex was corrected)                                                      |
+| `gatk_SM_raw`, `gatk_count`, `gatk_baselinecov`    | raw GATK mean, median count, `count / 2^SM`                                                                           |
+| `gatk_gender`, `pipeline_gender`                   | sex inferred from coverage and sex used                                                                               |
+| `cov_mad`, `cov_peak_count`                        | coverage noise QC of the segment                                                                                      |
+| `MAF`, `MAF_Probes`, `MAF_gmm_G`, `MAF_gmm_weight` | segment minor-allele fraction after PoN refinement, informative SNPs, GMM components and weight of the main component |
+| `balance_tag`                                      | `balanced` / `imbalanced`                                                                                             |
+| `BreakpointSource`                                 | `GATK` or `Postprocess` (AI-derived breakpoint)                                                                       |
+| `FILTER`                                           | `PASS`, `FAILED`, or `EXCLUDE` (Y; X in males)                                                                        |
+| `depth`, `depth_bin`, `theta`, `K`                 | median SNP depth, depth stratum, dispersion and beta precision                                                        |
 
-sample_likelihood_raw.tsv (Generated by `?RunModelLikelihood()`
-function)
+#### Final calls — `_final_calls.tsv`
 
-| Column         | Type      | Description                                                                                                   | Example_value |
-|----------------|-----------|---------------------------------------------------------------------------------------------------------------|---------------|
-| major          | integer   | Major allele copy number                                                                                      | `2`           |
-| minor          | integer   | Minor allele copy number                                                                                      | `1`           |
-| CN             | integer   | Total copy number (major + minor)                                                                             | `3`           |
-| ccf            | numeric   | Cancer cell fraction                                                                                          | `0.85`        |
-| Bio_diff       | integer   | Biological difficulty score for the allele combination                                                        | `3`           |
-| prior          | numeric   | Prior probability for the allele combination                                                                  | `0.12`        |
-| expected_maf   | numeric   | Expected minor allele frequency for this configuration                                                        | `0.21`        |
-| maf_ll         | numeric   | Log-likelihood for the observed MAF under this configuration                                                  | `-0.56`       |
-| weighted_prior | numeric   | Weighted log-prior (prior × gamma)                                                                            | `-2.13`       |
-| exp_maf_ll     | numeric   | Exponentiated MAF log-likelihood                                                                              | `0.57`        |
-| exp_prior      | numeric   | Exponentiated weighted prior                                                                                  | `0.11`        |
-| MAF_likelihood | numeric   | Posterior likelihood for this configuration                                                                   | `0.065`       |
-| Segcov         | numeric   | Pseudo Segment coverage                                                                                       | `280`         |
-| MAF            | numeric   | Observed minor allele frequency                                                                               | `0.19`        |
-| mu             | numeric   | Diploid coverage scale factor                                                                                 | `1.0`         |
-| rho            | numeric   | Tumor purity (fraction between 0 and 1)                                                                       | `0.7`         |
-| index          | character | Segment index or identifier                                                                                   | `"12"`        |
-| Tag            | character | Segment inclusion/exclusion tag for summarizing total likelihood for a model (e.g., `"Include"`, `"Exclude"`) | `"Include"`   |
-| ccf_MAF        | numeric   | Cancer cell fraction estimated from MAF and allele configuration only                                         | `0.81`        |
+| Column                                                                                                                                    | Description                                                                                                          |
+|-------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------|
+| `Chromosome`, `Start`, `End`, `size`, `Num_Probes`                                                                                        | segment                                                                                                              |
+| `Call`                                                                                                                                    | `REF`, `GAIN`, `LOSS`, `GAINLOH`, `CNLOH`                                                                            |
+| `major`, `minor`, `CN`                                                                                                                    | integer allele-specific and total copy number (allele-specific values can be `NA` where no state could be estimated) |
+| `CNF_correct`                                                                                                                             | purity-corrected fractional copy number from coverage                                                                |
+| `Segment_Mean`                                                                                                                            | segment mean re-computed under the selected μ                                                                        |
+| `MAF`, `MAF_correct`, `expected_maf`                                                                                                      | observed, purity-corrected and expected MAF                                                                          |
+| `ccf_COV`, `ccf_MAF`, `ccf_final`                                                                                                         | cancer-cell fraction from coverage, from MAF, and final (`NA` for `REF`)                                             |
+| `CN_Mix`                                                                                                                                  | `CN_Mix` when coverage- and MAF-based CCFs disagree for odd CN                                                       |
+| `maf_ll`, `MAF_likelihood`                                                                                                                | log-likelihood of MAF and posterior-style score of the chosen state                                                  |
+| `expected_cov`                                                                                                                            | expected pseudo-coverage under the model                                                                             |
+| `mu`, `rho`                                                                                                                               | selected scale factor and purity (`rho = NA` in `Diploid` mode)                                                      |
+| `Model_source`                                                                                                                            | `Coverage + MAF`, `Coverage`, `Diploid`, or `User_defined` (after `RerunCNV`)                                        |
+| `FILTER`, `BreakpointSource`, `balance_tag`, `MAF_Probes`, `MAF_gmm_*`, `cov_mad`, `cov_peak_count`, `index`, `gatk_*`, `pipeline_gender` | carried over from segmentation                                                                                       |
 
-#### Allelic combiantion ressult with maximum likelihood under each configuration
+#### Model table — `_Models_likelihood.tsv`
 
-sample_top_likelihood_calls.tsv ( Generated by `?SelectCallpersegment()`
-function ) The format is simillar with `sample_likelihood_raw.tsv`, with
-best allelic combiantion is selected for each segment under each diploid
-coverage scale factor and tumor purity configuration.
+`mu`, `rho`, `total_log_likelihood_before_refine` / `_after_refine`,
+`segments_n`, `Likelihood_penalty_rows`, `diploid_n`,
+`diploid_distance_to_integer`, `nondiploid_n`,
+`nondiploid_distance_to_integer`, `total_distance_to_integer`, `ploidy`,
+`Tier1` (`Tier1_Models`, `Final_model_MAF`), and the cluster columns
+`total_likelihood_cluster`, `diploid_distance_cluster`,
+`nondiploid_distance_cluster` (lower = better) with their cluster means.
 
-#### Likelihood for each combination of diploid coverage scale factor and tumor purity
+#### Annotation — `_CNV_annotation.tsv`
 
-sample_Models_likelihood.tsv ( Generated by `?SelectFinalModel()`
-function )
+Adds `p_/q_chromStart`, `p_/q_chromEnd`, `p_/q_first_name`,
+`p_/q_last_name` (detectable arm limits), `p_gap_to_tel`,
+`p_gap_to_cen`, `q_gap_to_tel`, `q_gap_to_cen`, `ISCN`, `Gene`,
+`Gene_count`.
 
-| Column                             | Type      | Description                                                                 | Example_value    |
-|------------------------------------|-----------|-----------------------------------------------------------------------------|------------------|
-| mu                                 | numeric   | Diploid coverage scale factor (model parameter)                             | `1.0`            |
-| rho                                | numeric   | Tumor purity (model parameter, fraction between 0 and 1)                    | `0.7`            |
-| total_log_likelihood_before_refine | numeric   | Total log-likelihood for the model before refinement                        | `-1234.5`        |
-| segments_n                         | integer   | Number of segments included in the model                                    | `27`             |
-| Likelihood_penalty_rows            | integer   | Number of segments penalized due to failed likelihood calculation           | `2`              |
-| total_log_likelihood_after_refine  | numeric   | Total log-likelihood for the model after refinement                         | `-1220.2`        |
-| diploid_n                          | integer   | Number of diploid segments in the model                                     | `15`             |
-| diploid_distance_to_integer        | numeric   | Mean distance to integer copy number for diploid segments                   | `0.04`           |
-| nondiploid_n                       | integer   | Number of non-diploid segments in the model                                 | `12`             |
-| nondiploid_distance_to_integer     | numeric   | Mean distance to integer copy number for non-diploid segments               | `0.11`           |
-| total_distance_to_integer          | numeric   | Sum of diploid and non-diploid mean distances to integer copy number        | `0.15`           |
-| ploidy                             | numeric   | Mean copy number (ploidy) across all segments                               | `2.4`            |
-| Tier1                              | character | Model tier label (e.g., `"Tier1_Models"`, `"Final_model_MAF"`)              | `"Tier1_Models"` |
-| total_likelihood_cluster           | integer   | Rank based on total likelihood ( lower is better )                          | `1`              |
-| diploid_distance_cluster           | integer   | Rank based on diploid distance to integer copy number ( lower is better )   | `1`              |
-| nondiploid_distance_cluster        | integer   | Rank based on non-diploid distance to integer copy number (lower is better) | `1`              |
-| total_likelihood_cluster_mean      | numeric   | Mean total log-likelihood for the level                                     | `-1200.0`        |
-| diploid_distance_cluster_mean      | numeric   | Mean diploid distance to integer for the level                              | `0.03`           |
-| nondiploid_distance_cluster_mean   | numeric   | Mean non-diploid distance to integer for the level                          | `0.10`           |
-
-#### Final output of CNV calling
-
-sample_final_calls.tsv (Generated by `?RunModelLikelihood()` function)
-
-| Column           | Type      | Description                                                                             | Example_value    |
-|------------------|-----------|-----------------------------------------------------------------------------------------|------------------|
-| Chromosome       | character | Chromosome name                                                                         | `1`              |
-| Start            | integer   | Start position (base pair)                                                              | `3301463`        |
-| End              | integer   | End position (base pair)                                                                | `247784114`      |
-| size             | integer   | Segment size (bp)                                                                       | `244367069`      |
-| Num_Probes       | integer   | Number of probes from GATK segment file                                                 | `222`.           |
-| Call             | character | Copy number call (e.g., `REF`, `GAIN`, `LOSS`,`GAINLOH`,`CNLOH`)                        | `REF`            |
-| ccf_COV          | numeric   | Cancer cell fraction estimated from coverage                                            | `1`              |
-| ccf_MAF          | numeric   | Cancer cell fraction estimated from MAF                                                 | `0`              |
-| ccf_final        | numeric   | Final cancer cell fraction after refinement                                             | `1`              |
-| Segment_Mean     | numeric   | Final Segment mean (log2 ratio)                                                         | `0.057631093`    |
-| CNF_correct      | numeric   | Purity corrected copy number estimate from coverage                                     | `2.086898584`    |
-| major            | integer   | Major allele copy number                                                                | `1`              |
-| minor            | integer   | Minor allele copy number                                                                | `1`              |
-| CN               | integer   | Total copy number (major + minor)                                                       | `2`              |
-| MAF              | numeric   | Observed minor allele frequency                                                         | `0.5`            |
-| MAF_correct      | numeric   | Purity corrected minor allele frequency                                                 | `0.5`            |
-| expected_maf     | numeric   | Expected minor allele frequency for this configuration                                  | `0.5`            |
-| expected_cov     | numeric   | Expected pseudo coverage for this segment                                               | `90`             |
-| MAF_Probes       | integer   | Number of probes used for MAF calculation                                               | `1110`           |
-| MAF_gmm_G        | integer   | Number of GMM clusters in MAF distribution                                              | `5`              |
-| MAF_gmm_weight   | numeric   | Mixture weight of the main GMM cluster                                                  | `0.667871528`    |
-| balance_tag      | character | Balance test result ( `balanced` or `imblalanced` )                                     | `balanced`       |
-| BreakpointSource | character | Source of breakpoint (`GATK` or `Postprocess`)                                          | `GATK`           |
-| FILTER           | character | Quality tag for the segment (`PASS` or `FAILED`)                                        | `PASS`           |
-| maf_ll           | numeric   | Log-likelihood for the observed MAF                                                     | `2.625299941`    |
-| MAF_likelihood   | numeric   | Posterior likelihood for this configuration                                             | `8.891628731`    |
-| mu               | numeric   | Diploid coverage scale factor                                                           | `0.9`            |
-| rho              | numeric   | Tumor purity (fraction between 0 and 1)                                                 | `0.938`          |
-| index            | character | Segment index or identifier                                                             | `1`              |
-| gatk_SM_raw      | numeric   | Raw segment mean from GATK                                                              | `-0.094372`      |
-| gatk_count       | integer   | Number of counts in GATK segment                                                        | `361`            |
-| gatk_baselinecov | numeric   | The GATK baseline is an intermediate value calculated using gatk_SM_raw and gatk_count. | `385.4038109`    |
-| gatk_gender      | character | Gender as reported by GATK                                                              | `female`         |
-| pipeline_gender  | character | Gender as used in pipeline                                                              | `female`         |
-| CN_mix           | character | Indicator for copy number mixture (`No` or `CN_Mix`)                                    | `No`             |
-| Model_source     | character | Source of model selection (`Coverage`, `Coverage + MAF`, `Diploid` )                    | `Coverage + MAF` |
-
-#### Model selection plots
+#### Model-selection plots
 
 **Likelihood dot plot:** ![Likelihood dot
-plot](example_female_CNV_likelihood_dot_plot.png) The plot displays the
-likelihood ranking for all combinations of diploid coverage scale factor
-and tumor purity. The vertical dashed line indicates the likelihood
-cutoff used to define Tier 1 models.
+plot](example_female_CNV_likelihood_dot_plot.png) Likelihood rank of all
+(μ, ρ) combinations; the dashed line marks the Tier-1 cutoff.
 
-**Model plot:** ![Model plot](example_female_CNV_Modelplot.png) The
-model plot displays the likelihood values of different models, which are
-calculated based on potential combinations of diploid coverage scale
-factor and tumor purity. In the plot, red indicates higher likelihood,
-while blue signifies lower likelihood. The light blue dot indicates the
-final model selected by XploR.
+**Model plot:** ![Model plot](example_female_CNV_Modelplot.png)
+Log-likelihood over the μ × ρ grid (red high, blue low); the light-blue
+dot is the selected model.
 
-**Tier1 Models Overall:** ![Tier1 Models](example_Tier1_models_2.png)
-This plot shows copy number calls for each combination of diploid
-coverage scale factor and tumor purity. Red indicates gain, blue
-indicates loss, and white indicates no change. Each configuration is
-labeled on the y-axis. By evaluating coverage and allelic imbalance
-patterns in this overview, you can identify the reasonable range of
-diploid coverage scale factors and tumor purity values. This helps guide
-reruns with optimized parameter ranges if needed.
+**Tier-1 models:** ![Tier1 Models](example_Tier1_models_2.png) Calls
+under each Tier-1 (μ, ρ) (red gain, blue loss, white neutral). Use it to
+judge the plausible purity / scale-factor range and, if needed, to
+re-run (below).
 
-**Tier1 Models Zoom in:** ![Tier1 Models zoom
-in](example_Tier1_models.png) A zoomed-in view that makes the y-axis
-configurations more visible for detailed inspection.
-
-#### QC Summary Table
-
-sample_PASS_STAT_chr.txt ( Generated by `?BafQC()` function )
-
-| Column                | Type      | Description                                           | Example_value |
-|-----------------------|-----------|-------------------------------------------------------|---------------|
-| chrom                 | character | Chromosome name (e.g., `1`, `2`, …, `X`, `Y`)         | `1`           |
-| FILTER                | character | Segment filter status                                 | `PASS`        |
-| Total_segment_count   | integer   | Total number of segments on the chromosome            | `25`          |
-| PASS_Seg_Count        | integer   | Number of segments with `PASS` filter status          | `20`          |
-| PASS_Seg_Percent      | numeric   | Percentage of segments with `PASS` status (0–1)       | `0.80`        |
-| Total_segment_size    | integer   | Total size (bp) of all segments on the chromosome     | `249250621`   |
-| PASS_Seg_Size         | integer   | Total size (bp) of `PASS` segments on the chromosome  | `199400497`   |
-| PASS_Seg_Size_Percent | numeric   | Percentage of total segment size that is `PASS` (0–1) | `0.80`        |
-
-#### Annotation file
-
-sample_CNV_annotation.tsv ( Generated by `?AnnotateSegments()` function,
-only unique columns are listed ).
-
-ISCN calculation rules: 1. All segments will be reported with start and
-end cytoband in ISCN format. however certain considerations are made for
-the position of the centromere: a. In metacentric chromosomes, if a
-segment crosses the centromere and the gaps between the segment and the
-telomere on both sides are less than 5MB, only the chromosome number
-will be reported. b. In metacentric chromosomes, if a segment does not
-cross the centromere, and the gaps between the segment and the
-centromere and the telomere are both less than 5MB, the chromosome
-number followed by ‘p’ or ‘q’ will be reported. c. In acrocentric
-chromosomes, if the segment fulfills rule ‘b’ above, only the chromosome
-number will be reported.
-
-| Column       | Type      | Description                                | Example_value   |
-|--------------|-----------|--------------------------------------------|-----------------|
-| p_chromStart | integer   | Detectable start position of p arm         | `10`            |
-| p_chromEnd   | integer   | Detectable end position of p arm           | `121535434`     |
-| p_first_name | character | Detectable name of first cytoband in p arm | `p36.33`        |
-| p_last_name  | character | Detectable name of last cytoband in p arm  | `p11.2`         |
-| q_chromStart | integer   | Detectable Start position of q arm         | `121535435`     |
-| q_chromEnd   | integer   | Detectable end position of q arm           | `247784114`     |
-| q_first_name | character | Detectable name of first cytoband in q arm | `q11.1`         |
-| q_last_name  | character | Detectable name of last cytoband in q arm  | `qter`          |
-| p_gap_to_tel | integer   | Gap from segment start to p arm telomere   | `0`             |
-| p_gap_to_cen | integer   | Gap from segment end to p arm centromere   | `10000`         |
-| q_gap_to_tel | integer   | Gap from segment end to q arm telomere     | `0`             |
-| q_gap_to_cen | integer   | Gap from segment start to q arm centromere | `10000`         |
-| ISCN         | character | ISCN-style cytogenetic annotation          | `1p36.33-p11.2` |
-| Gene         | character | Overlapping gene(s) in the segment         | `TP53`          |
-| Gene_count   | integer   | Number of overlapping genes                | `1`             |
+<figure>
+<img src="example_Tier1_models.png" alt="Tier1 Models zoom in" />
+<figcaption aria-hidden="true">Tier1 Models zoom in</figcaption>
+</figure>
 
 #### CNV plot
 
-sample_CNV_plot.png ( Generated by `?RunPlotCNV()` function). ![CNV
-plot:](example_female_CNV_plot.png) The CNV Plot shows a genome-wide
-summary of the copy number (top track), B-allele frequency (BAF, second
-track) data, tumor fraction( ccf, third tract ) and quality of segment (
-bottom track). The Copy Number (CN), on the Y-axis, is a linear count of
-the number of copies of each chromosome in the tumor cells, taking tumor
-purity and tumor fraction into account. Each chromosome is plotted as a
-set of dots that collectively show the estimated sequence coverage for
-the chromosome, and as a narrow turquoise line that shows the final CN
-call for the chromosome. The BAF plot shows the variant allele fraction
-of SNPs across the genome with the same coloration used in the Copy
-Number plot. When the copy number of a chromosome changes, the BAF plot
-for an affected chromosome splits due to imbalance in chromosome counts.
-The variance of B-allele frequencies is quite high so the splitting of
-the BAF may be difficult to discern. To assist with interpreting the BAF
-plot, a turquoise line is drawn at the median level to show the
-imbalance.
+<figure>
+<img src="example_female_CNV_plot.png" alt="CNV plot" />
+<figcaption aria-hidden="true">CNV plot</figcaption>
+</figure>
+
+Top to bottom: copy number (dots: coverage-derived CN; line: final
+call), BAF of SNPs (line: median per bin), CCF, and segment quality. The
+BAF splits in imbalanced regions.
+
+------------------------------------------------------------------------
 
 ## Model selection and rerun
 
-XploR allows users to rerun copy number variant (CNV) calling with
-custom purity and scale factor (size factor) ranges, or by specifying a
-diploid region for normalization. This function supports both “model”
-and “region” rerun modes and outputs refined CNV calls. The diploid
-coverage region can be specified using three parameters: chromosome,
-start, and end. If only chromosome is provided, the entire chromosome is
-used. If chromosome and start are provided, the region from start to the
-end of the chromosome is considered. If chromosome and end are provided,
-the region from the start of the chromosome to end is used. If all three
-parameters are specified, the defined region between start and end on
-the selected chromosome is used.
+Because all candidate-state likelihoods are stored, the analyst can
+**re-call** without re-running the grid, either
+
+- **`mode = "model"`** – restrict the model to a purity and/or
+  scale-factor range (single values or `"min:max"`), or
+- **`mode = "region"`** – declare a chromosome / region as diploid; the
+  scale factor is estimated from its probe-weighted coverage.
 
 ``` r
-# Rerun using specific purity and scale factor ranges
+# purity and scale-factor window
 RerunCNV(
-  seg = "results/Sample1_GATK_AI_segment.tsv",
-  input = "results/Sample1_top_likelihood_calls.tsv",
-  models = "results/Sample1_Models_likelihood.tsv",
-  call = "results/Sample1_final_call.tsv",
-  gender = "female",
-  dicovsf = "0.95:1.05",
-  purity = "0.6:0.8",
-  mode = "model",
-  out_file = "results/Sample1_final_call_refined.tsv"
-)
+  seg    = "results/Sample1_GATK_AI_segment.tsv",
+  input  = "results/Sample1_top_likelihood_calls.tsv",
+  models = "results/Sample1_Models_likelihood.tsv",   # or Sample1_Models_dis.tsv in Coverage mode
+  call   = "results/Sample1_final_calls.tsv",
+  raw    = "results/Sample1_likelihood_raw.tsv",
+  gender = "female", mode = "model",
+  dicovsf = "0.95:1.05", purity = "0.6:0.8",
+  out_dir = "results", prefix = "Sample1")
 
-# Rerun using a user-defined diploid region
-RerunCNV(
-  seg = "results/Sample1_GATK_AI_segment.tsv",
-  input = "results/Sample1_top_likelihood_calls.tsv",
-  models = "results/Sample1_Models_likelihood.tsv",
-  call = "results/Sample1_final_call.tsv",
-  gender = "male",
-  chromosome = "3",
-  start = 1000000,
-  end = 50000000,
-  mode = "region",
-  out_file = "results/Sample1_final_call_refined.tsv"
-)
+# user-defined diploid region (chromosome 3, 1-50 Mb)
+RerunCNV(seg = ..., input = ..., models = ..., call = ..., raw = ...,
+         gender = "male", mode = "region", chromosome = "3", start = 1e6, end = 5e7,
+         out_dir = "results", prefix = "Sample1")
 ```
 
-##### Parameters for `RerunCNV`
+| Parameter                               | Description                                                                                                                                     |
+|-----------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------|
+| `seg`, `input`, `models`, `call`, `raw` | `_GATK_AI_segment.tsv`, `_top_likelihood_calls.tsv`, `_Models_likelihood.tsv` (or `_Models_dis.tsv`), `_final_calls.tsv`, `_likelihood_raw.tsv` |
+| `gender`                                | `"male"` or `"female"`                                                                                                                          |
+| `mode`                                  | `"model"` or `"region"`                                                                                                                         |
+| `dicovsf`, `purity`                     | scale-factor / purity value or range `"min:max"` (`model` mode: at least one)                                                                   |
+| `chromosome`, `start`, `end`            | diploid region (`region` mode; `chromosome` required)                                                                                           |
+| `callcov`                               | 0.3, discordance threshold for re-assignment                                                                                                    |
+| `callthresholds`                        | `CallThresholds()` – all call/refinement cutoffs (see below)                                                                                    |
+| `out_dir`, `prefix`                     | the final calls are written to `<out_dir>/<prefix>_final_calls.tsv` (`Model_source = "User_defined"`)                                           |
 
-| Parameter    | Type      | Description                                                                                                     | Example Value                                |
-|--------------|-----------|-----------------------------------------------------------------------------------------------------------------|----------------------------------------------|
-| `seg`        | character | Path to AI segment file generated by `RunAIsegmentation`.                                                       | `"results/Sample1_GATK_AI_segment.tsv"`      |
-| `input`      | character | Path to top likelihood row file generated by `RunModelLikelihood`.                                              | `"results/Sample1_top_likelihood_calls.tsv"` |
-| `models`     | character | Path to model likelihood file generated by `RunModelLikelihood`.                                                | `"results/Sample1_Models_likelihood.tsv"`    |
-| `call`       | character | Path to final call file generated by `RunModelLikelihood`.                                                      | `"results/Sample1_final_call.tsv"`           |
-| `gender`     | character | Sample gender, either `"male"` or `"female"`.                                                                   | `"female"`                                   |
-| `dicovsf`    | character | Desired scale factor range for normalization (must be in `"min:max"` format). **Required if `mode = "model"` ** | `"0.95:1.05"`                                |
-| `purity`     | character | Desired purity range for model selection (must be in `"min:max"` format). **Required if `mode = "model"` **     | `"0.6:0.8"`                                  |
-| `callcov`    | numeric   | Subclonal event calling cutoff (no models, coverage-based). **Default is `0.3`.**                               | `0.3`                                        |
-| `chromosome` | character | Chromosome for user-defined diploid region (**required if `mode = "region"`**).                                 | `"3"`                                        |
-| `start`      | integer   | Start position for diploid region (optional; used in `"region"` mode).                                          | `1000000`                                    |
-| `end`        | integer   | End position for diploid region (optional; used in `"region"` mode).                                            | `50000000`                                   |
-| `mode`       | character | Rerun mode: either `"model"` (custom purity/scale factor) or `"region"` (user-defined diploid region).          | `"model"`                                    |
-| `out_file`   | character | Output file path for refined CNV calls.                                                                         | `"results/Sample1_final_call_refined.tsv"`   |
+The refined file can be fed to `AnnotateSegments()`, `RunPlotCNV()` and
+`BafQC()` as usual. The interactive viewer
+[XploR_Be4rerun](https://github.com/sj-cmpb-se/XploR_Be4rerun) displays
+the Tier-1 models for choosing the re-run window.
 
-**Note:**  
-After rerunning, the resulting file can be used in downstream steps—such
-as plotting and annotation—just like files generated prior to rerun.
+------------------------------------------------------------------------
+
+## Advanced parameters
+
+Every threshold that was previously hard-coded is now an argument.
+Defaults reproduce the behaviour of version 0.1.0 of the algorithm
+(except that `covmadcutoff1` for FF samples now follows `sampletype`,
+see [FF versus FFPE](#ff-versus-ffpe-samples)). Full descriptions:
+`?RunAIsegmentation`, `?RunModelLikelihood`, `?CallThresholds`,
+`?PONAIprocess`.
+
+**`RunAIsegmentation()`**
+
+| Group                    | Parameters (default)                                                                                                                                                                                                                                |
+|--------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Sex check                | `genderratio` (1.5), `genderminprobes` (500)                                                                                                                                                                                                        |
+| GATK segment merge       | `mergesizesteps` (1000, 10000, 50000), `mergecovstep` (1e5)                                                                                                                                                                                         |
+| SNP support              | `snpminfactor` (2): segment needs `snpminfactor × snpmin` SNPs; `mergeaiminweight` (0.2)                                                                                                                                                            |
+| MAF mixture              | `gmmmaxg` (5), `gmmmergethreshold` (0.02), `gmmminn` (3)                                                                                                                                                                                            |
+| CBS / post-merge         | `cbssmoothregion` (5), `cbsminwidth` (3), `cbsminbinsforsmooth` (3), `cbslowprobeweight` (0.5), `cbsmaflow` (0.1), `cbspeakdiff` (0.15), `cbsmergemafdiff` (0.03), `cbsminsize` (1e6), `cbsminbins` (5), `cbssmallbins` (6), `cbssmallweight` (0.6) |
+| Balance / PoN refinement | `balancemaflow` (0.35), `balancepeaklow`/`balancepeakhigh` (0.43/0.55), `balancepeakdiff` (0.05), `peakshiftmaf`/`peakshift` (0.44/0.01), `refineagreement` (0.05), `refinedisagreement` (0.1), `balancedmafmin` (0.45)                             |
+| BAF mixture model        | `baflower`/`bafupper` (0.15/0.85), `bafminn` (10), `bafnresample` (100), `bafseed` (1)                                                                                                                                                              |
+
+**`RunModelLikelihood()`**
+
+| Group               | Parameters (default)                                                                                                                                                                                                                                                                                                                    |
+|---------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Grid                | `sfmin`/`sfmax`/`sflength` (0.3/3/55), `puritymin`/`puritymax`/`puritylength` (0.1/1/30)                                                                                                                                                                                                                                                |
+| Likelihood          | `lambda` (1), `gamma` (1), `epsilon` (0.01), `bio_diff` (`NULL`: built-in difficulty table, or a `data.frame(major, minor, Bio_diff)`)                                                                                                                                                                                                  |
+| Candidate states    | `ccfmin`/`ccfmax` (0.2/1), `maxcn` (10), `diploidccfcut` (0.1), `maxccf` (1.3), `subclonalccfmin`/`subclonalccfmax` (0.3/1), `maxccfmaf` (1.3)                                                                                                                                                                                          |
+| Model mode          | `modelsourcesize` (1e7), `modelsourcemaf` (0.43), `modelsourcecov` (0.2)                                                                                                                                                                                                                                                                |
+| `Coverage` mode     | `covpuritystep` (0.02), `covminsm` (0.1), `covminsize` (1e7), `covpuritytol` (0.015), `callcovcutoff` (0.3), `callaicutoff` (0.3), `minsnpcallaicutoff` (10)                                                                                                                                                                            |
+| Tier-1 / clustering | `tier1foldmin`/`tier1foldmax`/`tier1size` (3/15/50), `minmodels` (3), `minpuritymaf`/`minpuritymargin` (0.4/0.05), `minclustermodels` (3), `likelihoodclustermax` (5)                                                                                                                                                                   |
+| Call thresholds     | `callthresholds = CallThresholds()`: `malexgain` 1.4, `malexloss` 0.6, `femalexgain` 2.4, `femalexloss` 1.6, `nomodelgain` 2.3, `nomodelloss` 1.7, `roundtol` 0.3, `badcovdiff` 0.6, `badccf` 0.8, `subclonalmaf` 0.44, `subclonalcovdiff` 0.3, `roughmaf` 0.46, `cnlohmaf` 0.42, `cnlohcnfmin` 1.7, `cnlohcnfmax` 2.3, `cnmixdiff` 0.3 |
+
+**Other:** `AnnotateSegments(iscngap = 5e6)`, `PONAIprocess()` arguments
+listed above, `BafQC()` cutoffs listed above.
+
+Example: a more permissive FFPE run and a finer purity grid
+
+``` r
+RunAIsegmentation(..., sampletype = "ffpe", covmadcutoff1 = 1.2)
+RunModelLikelihood(..., puritylength = 46, callthresholds = CallThresholds(cnlohmaf = 0.40))
+```
+
+------------------------------------------------------------------------
+
+## Limitations
+
+- Designed for **large** events (modelling uses segments ≥ 5–10 Mb);
+  focal CNVs and exon-level events are not called.
+- Tumor-only purity/ploidy can be **ambiguous** (e.g. genome doubling,
+  very low purity); always inspect the Tier-1 plots and the QC flags,
+  and use the re-run function when needed.
+- Needs germline heterozygous SNPs with sufficient depth (≥ 20×);
+  samples with very low depth or few informative SNPs fall back to
+  coverage-only modelling.
+- Resources (cytoband, genes, population SNPs, PoNs) shipped or
+  described here are for **hg19/GRCh37**; other builds require your own
+  files.
+- Sex chromosomes: X in males and Y are excluded from model fitting and
+  flagged `EXCLUDE`.
 
 ## Full function and parameter list
 
-For a complete list of all functions and their parameters, please visit
-the [XploR function
-reference](https://sj-cmpb-se.github.io/XploR/reference/index.html).
+For a complete list of functions and parameters, see the [XploR function
+reference](https://sj-cmpb-se.github.io/XploR/reference/index.html) or
+`?function_name` in R.
 
-Each function page includes detailed parameter descriptions, usage
-examples, and links to related documentation.
+## Citation and license
+
+If you use XploR, please cite the XploR manuscript (in preparation) and
+this repository. XploR is released under the MIT license (see
+`LICENSE`).

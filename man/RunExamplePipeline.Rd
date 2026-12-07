@@ -4,7 +4,7 @@
 \alias{RunExamplePipeline}
 \title{Run XploR Example Pipeline}
 \usage{
-RunExamplePipeline(out_dir)
+RunExamplePipeline(out_dir = file.path(tempdir(), "XploR_example"))
 }
 \arguments{
 \item{out_dir}{Output directory for results. Defaults to a temporary directory.}

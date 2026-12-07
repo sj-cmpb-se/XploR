@@ -10,7 +10,13 @@ RunCallikelihood(
   sigma_C,
   lambda = 1,
   gamma = 1,
-  epsilon = 0.01
+  epsilon = 0.01,
+  maxccf = 1.3,
+  ccfmin = 0.2,
+  ccfmax = 1,
+  maxcn = 10,
+  diploidccfcut = 0.1,
+  bio_diff = NULL
 )
 }
 \arguments{
@@ -19,6 +25,14 @@ RunCallikelihood(
 \item{data}{Data frame or tibble. Segment data (see \code{\link{Callikelihood}} for required columns).}
 
 \item{sigma_C}{Numeric. Parameter for segment likelihood (passed to \code{Callikelihood}).}
+
+\item{lambda}{Numeric. Decay rate of the exponential prior (default: 1).}
+
+\item{gamma}{Numeric. Weight of the log prior (default: 1).}
+
+\item{epsilon}{Numeric. Small constant for the beta parameters (default: 0.01).}
+
+\item{maxccf, ccfmin, ccfmax, maxcn, diploidccfcut, bio_diff}{Passed to \code{\link{Callikelihood}} (defaults 1.3, 0.2, 1, 10, 0.1, NULL).}
 }
 \value{
 A data frame with all likelihoods for each segment and each (mu, rho) combination, with NA minor alleles removed and NA ccf values set to 1.

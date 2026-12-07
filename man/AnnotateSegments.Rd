@@ -4,7 +4,15 @@
 \alias{AnnotateSegments}
 \title{Annotate CNV Segments with Cytoband and Gene Information}
 \usage{
-AnnotateSegments(input, out_dir, prefix, cytoband, whitelist_edge, gene)
+AnnotateSegments(
+  input,
+  out_dir,
+  prefix,
+  cytoband,
+  whitelist_edge,
+  gene,
+  iscngap = 5e+06
+)
 }
 \arguments{
 \item{input}{Path to merged segment file (TSV).}
@@ -18,6 +26,8 @@ AnnotateSegments(input, out_dir, prefix, cytoband, whitelist_edge, gene)
 \item{whitelist_edge}{Path to detectable edge file for cytoband annotation.}
 
 \item{gene}{Path to gene annotation file.}
+
+\item{iscngap}{Numeric. Gap (bp) below which a segment is considered to reach a telomere/centromere in ISCN reporting (default: 5,000,000).}
 }
 \value{
 Invisibly returns the annotated data frame with cytoband and gene annotation columns.

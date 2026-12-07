@@ -22,7 +22,8 @@ GenerateISCN(
   p_gap_to_cen,
   q_gap_to_tel,
   q_gap_to_cen,
-  cytoband
+  cytoband,
+  iscngap = 5e+06
 )
 }
 \arguments{
@@ -45,6 +46,8 @@ GenerateISCN(
 \item{p_gap_to_tel, }{p_gap_to_cen, q_gap_to_tel, q_gap_to_cen Numeric. Gaps between segment and detectable region boundaries (from \code{CalculateGaps}).}
 
 \item{cytoband}{Data frame. Cytoband annotation table.}
+
+\item{iscngap}{Numeric. Gap (bp) to a telomere/centromere below which a segment is treated as reaching it (default: 5,000,000).}
 }
 \value{
 Character. A cytoband-based annotation string for the segment.
@@ -60,7 +63,7 @@ The function determines the annotation as follows:
 \item If the segment is close to both p-arm telomere and centromere (or at the p-arm boundaries), returns a p-arm event only.
 \item If the segment is close to both q-arm centromere and telomere (or at the q-arm boundaries), returns a q-arm event only (or chromosome-level event for acrocentric chromosomes).
 \item If the segment is close to both p-arm and q-arm telomeres (or covers the whole chromosome), returns a chromosome-level event.
-The gap size smaller than 5MB are defined as "close".
+The gap size smaller than \code{iscngap} (default 5 Mb) is defined as "close".
 }
 
 For acrocentric chromosomes, only q-arm boundaries are considered.

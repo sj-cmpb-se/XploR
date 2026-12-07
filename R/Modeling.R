@@ -161,6 +161,7 @@ GenerateCombinations <- function(CN) {
 #'
 #' @param combinations Data frame. Output from [GenerateCombinations()], with columns `major`, `minor`, and `CN`.
 #' @param lambda Numeric. Decay rate parameter for the exponential prior.
+#' @param bio_diff Optional data frame with columns \code{major}, \code{minor}, \code{Bio_diff} overriding the built-in biological difficulty table. Default \code{NULL} uses the built-in table.
 #'
 #' @return A data frame with the input columns plus:
 #' \describe{
@@ -179,15 +180,17 @@ GenerateCombinations <- function(CN) {
 #'
 #' @noRd
 
-AssignPriors <- function(combinations, lambda ) {
+AssignPriors <- function(combinations, lambda, bio_diff = NULL ) {
   # prior assigned by exponential decay, lambda controls decay rate
   # Complex model will have lower weight
 
-  bio_diff <- data.frame(
-    major = c(0, 1, 2, 1, 3, 2, 4, 3, 2, 5, 4, 3),
-    minor = c(0, 0, 0, 1, 0, 1, 0, 1, 2, 0, 1, 2),
-    Bio_diff = c(3, 2, 3, 1, 4, 2, 5, 3, 4, 6, 4, 4)
-  )
+  if (is.null(bio_diff)) {
+    bio_diff <- data.frame(
+      major = c(0, 1, 2, 1, 3, 2, 4, 3, 2, 5, 4, 3),
+      minor = c(0, 0, 0, 1, 0, 1, 0, 1, 2, 0, 1, 2),
+      Bio_diff = c(3, 2, 3, 1, 4, 2, 5, 3, 4, 6, 4, 4)
+    )
+  }
 
   combinations <- combinations %>%
     dplyr::left_join( bio_diff, by = c("major","minor")) %>%
@@ -210,6 +213,14 @@ AssignPriors <- function(combinations, lambda ) {
 #'
 #' @param seg A data frame or tibble of segment data, with columns: Chromosome, Segment_Mean, MAF, MAF_gmm_G, MAF_Probes, MAF_gmm_weight, size, etc.
 #' @param gender Gender male or femal.
+#' @param puritygrid Numeric vector. Purity values scanned (default: \code{seq(0.02, 1, by = 0.02)}).
+#' @param covminsm Numeric. Minimum |Segment_Mean| for a segment to contribute to the distance-to-integer score (default: 0.1).
+#' @param covminsize Numeric. Minimum segment size (bp) for the distance score (default: 1e7).
+#' @param purityrange Numeric length-2. Range of the coarse purity grid the best purity is snapped to (default: \code{c(0.1, 1)}).
+#' @param puritylength Integer. Number of points in the coarse purity grid (default: 30).
+#' @param puritytol Numeric. Tolerance when matching the snapped purity back to the fine grid (default: 0.015).
+#' @param callcovcutoff,callaicutoff,minsnpcallaicutoff Passed to \code{CallwoModel} (defaults 0.3, 0.3, 10).
+#' @param roundtol Numeric. Passed to \code{RoundCN} (default: 0.3).
 #'
 #' @return A list with elements:
 #'   \item{dis_df}{Data frame of model fit statistics for each purity.}
@@ -225,9 +236,15 @@ AssignPriors <- function(combinations, lambda ) {
 #' @importFrom tidyr unnest_wider
 #' @importFrom tibble as_tibble
 #' @noRd
-EstimatePurityCov <- function( seg, gender ){
+EstimatePurityCov <- function( seg, gender,
+                              puritygrid = seq(0.02, 1, by = 0.02),
+                              covminsm = 0.1, covminsize = 10000000,
+                              purityrange = c(0.1, 1), puritylength = 30,
+                              puritytol = 0.015,
+                              callcovcutoff = 0.3, callaicutoff = 0.3, minsnpcallaicutoff = 10,
+                              roundtol = 0.3 ){
   seg_df <- seg
-  purity_array <- seq(0.02, 1, by = 0.02)
+  purity_array <- puritygrid
   models_cov <- lapply(purity_array,function(p){
     tmp <- seg_df %>%
       dplyr::rowwise() %>%
@@ -244,14 +261,17 @@ EstimatePurityCov <- function( seg, gender ){
                                  MAF_gmm_G = MAF_gmm_G,
                                  MAF_Probes = MAF_Probes,
                                  MAF_gmm_weight = MAF_gmm_weight,
-                                 gender = gender
+                                 gender = gender,
+                                 callcovcutoff = callcovcutoff,
+                                 callaicutoff = callaicutoff,
+                                 minsnpcallaicutoff = minsnpcallaicutoff
                                   )) %>%
-      dplyr::mutate( CN = RoundCN(Chrom = Chromosome, Call = Call, CNF = CNF_correct)) %>%
+      dplyr::mutate( CN = RoundCN(Chrom = Chromosome, Call = Call, CNF = CNF_correct, roundtol = roundtol)) %>%
       dplyr::mutate( rho = p )
 
     tmp_dis <- tmp %>%
       dplyr::group_by( rho ) %>%
-      dplyr::filter( abs( Segment_Mean )>=0.1 & size >= 10000000 ) %>%
+      dplyr::filter( abs( Segment_Mean )>=covminsm & size >= covminsize ) %>%
       dplyr::summarise( dis_integer_CN = sum( abs(CN - CNF_correct)),
                  ploidy = mean(CN) ,.groups = "drop")
     models_cov <- list( results_cov = tmp, results_dis = tmp_dis)
@@ -268,11 +288,11 @@ EstimatePurityCov <- function( seg, gender ){
   purity <- as.numeric(dis[1,"rho"])
 
   # search values in the from the purity range
-  purity_range <- round(seq(0.1, 1, length.out = 30),digits = 3)
+  purity_range <- round(seq(purityrange[1], purityrange[2], length.out = puritylength),digits = 3)
   purity_range_diff <- abs(purity_range - purity)
   purity <- purity_range[order(purity_range_diff)][1]
   purities <- unique(results_cov$rho)
-  purity <- purities[which(purities <= (purity + 0.015) & purities >= (purity - 0.015) )][1]
+  purity <- purities[which(purities <= (purity + puritytol) & purities >= (purity - puritytol) )][1]
   CovModel <- list(dis_df = dis,
                    Final_model = list( Final_mu = 1, Final_rho = purity),
                    min_dis = as.numeric(dis[1,"dis_integer_CN"]),
@@ -291,12 +311,15 @@ EstimatePurityCov <- function( seg, gender ){
 #'
 #' @param seg_df A data frame or tibble containing segment information, including columns: \code{size}, \code{FILTER}, \code{MAF_Probes}, \code{MAF}, and \code{Segment_Mean}.
 #' @param modelminprobes Numeric. minimum number of probes for a segment to include for model decision
+#' @param minsize Numeric. Only segments of at least this size (bp) are considered (default: 1e7).
+#' @param mafcutoff Numeric. Minimum MAF above which all considered segments are regarded as balanced (default: 0.43).
+#' @param covcutoff Numeric. Maximum |Segment_Mean| at or above which the sample is treated as having coverage changes (default: 0.2).
 #'
 #' @return Character. One of "Coverage", "Diploid", or "Coverage + MAF".
 #'
 #' @details
-#' - If all segments with sufficient probes have minimum MAF > 0.4 and the maximum absolute segment mean is >= 0.2, returns "Coverage".
-#' - If all segments with sufficient probes have minimum MAF > 0.4 and the maximum absolute segment mean is < 0.2, returns "Diploid".
+#' - If all segments with sufficient probes have minimum MAF > \code{mafcutoff} (0.43) and the maximum absolute segment mean is >= \code{covcutoff} (0.2), returns "Coverage".
+#' - If all segments with sufficient probes have minimum MAF > \code{mafcutoff} and the maximum absolute segment mean is < \code{covcutoff}, returns "Diploid".
 #' - Otherwise, returns "Coverage + MAF".
 #'
 #' @importFrom dplyr filter arrange
@@ -305,11 +328,11 @@ EstimatePurityCov <- function( seg, gender ){
 #' # ModelSource(seg_df, modelminprobes)
 #'
 #' @noRd
-ModelSource <- function( seg_df, modelminprobes  ) {
+ModelSource <- function( seg_df, modelminprobes, minsize = 10000000, mafcutoff = 0.43, covcutoff = 0.2  ) {
   # Define model source according to MAF
   # If all 0.5 >= MAF > 0.4 and abs(Segment_Mean) >= 0.1, then Coverage otherwise Coverage + MAF
   seg_df <- seg_df %>%
-    dplyr::filter( size >= 10000000 )
+    dplyr::filter( size >= minsize )
 
 
   min_MAF <- seg_df %>%
@@ -319,8 +342,8 @@ ModelSource <- function( seg_df, modelminprobes  ) {
   max_cov <- max(abs(seg_df$Segment_Mean), na.rm = T)
 
 
-  if( min_MAF > 0.43 ){
-    if( max_cov >= 0.2 ){
+  if( min_MAF > mafcutoff ){
+    if( max_cov >= covcutoff ){
       model_source <- "Coverage"
     }else{
       model_source <- "Diploid"
@@ -346,6 +369,11 @@ ModelSource <- function( seg_df, modelminprobes  ) {
 #' @param lambda Numeric. Exponential decay parameter for the prior.
 #' @param gamma Numeric. Weight for the prior in the likelihood calculation.
 #' @param epsilon Numeric. Small value to avoid log(0) and zero parameters in beta.
+#' @param ccfmin Numeric. Lowest cancer cell fraction considered when deriving the candidate tumor copy-number range (default: 0.2).
+#' @param ccfmax Numeric. Highest cancer cell fraction considered for the candidate range (default: 1).
+#' @param maxcn Integer. Maximum tumor total copy number considered (default: 10).
+#' @param diploidccfcut Numeric. For copy-neutral (1+1) alternatives with a computed ccf below this value, ccf is set to 1 (default: 0.1).
+#' @param bio_diff Optional data frame overriding the biological difficulty table (see \code{AssignPriors}).
 #'
 #' @return A data frame with columns: major, minor, CN, ccf, Bio_diff, prior, expected_MAF, MAF_ll, weighted_prior, exp_MAF_ll, exp_prior, MAF_likelihood, Segcov, MAF, mu, rho.
 #'
@@ -371,18 +399,20 @@ ModelSource <- function( seg_df, modelminprobes  ) {
 #' }
 #'
 #' @export
-CalSegmentLikelihood <- function(C_i, B_i,  mu, rho, sigma_C, k, lambda, gamma, epsilon ) {
+CalSegmentLikelihood <- function(C_i, B_i,  mu, rho, sigma_C, k, lambda, gamma, epsilon,
+                                 ccfmin = 0.2, ccfmax = 1, maxcn = 10, diploidccfcut = 0.1,
+                                 bio_diff = NULL ) {
 
   #ccf range 0.1-1, so the CNF_tumor range is
   # Calculate C_tumor when ccf = 0.05
-  ccf <- 0.2             # Value for ccf
+  ccf <- ccfmin             # Value for ccf
   CN_tumor_max <- (C_i * 2 / (mu * 100) - (1 - rho) * 2 - rho * (1 - ccf) * 2) / (rho * ccf)
   # Calculate C_tumor when ccf = 1
-  ccf <- 1                 # Value for ccf
+  ccf <- ccfmax                 # Value for ccf
   CN_tumor_min <- (C_i * 2 / (mu * 100) - (1 - rho) * 2 - rho * (1 - ccf) * 2) / (rho * ccf)
 
   CN_tumor <- c(floor(min(CN_tumor_min,CN_tumor_max)): ceiling(max(CN_tumor_max, CN_tumor_min)))
-  CN_tumor <- CN_tumor[which(CN_tumor<= 10 & CN_tumor >= 0 )]
+  CN_tumor <- CN_tumor[which(CN_tumor<= maxcn & CN_tumor >= 0 )]
   if( length(CN_tumor) > 0){
     combinations <- GenerateCombinations( CN = CN_tumor[1] )
     combinations<- combinations %>%
@@ -405,7 +435,7 @@ CalSegmentLikelihood <- function(C_i, B_i,  mu, rho, sigma_C, k, lambda, gamma, 
   if( !is.na(combinations)[1] ){
 
 
-    combinations <- AssignPriors(combinations = combinations, lambda = lambda)
+    combinations <- AssignPriors(combinations = combinations, lambda = lambda, bio_diff = bio_diff)
     combinations$MAF_likelihood <- apply(combinations, 1, function(row) {
       m <- as.numeric(row["major"])
       n <- as.numeric(row["minor"])
@@ -417,7 +447,7 @@ CalSegmentLikelihood <- function(C_i, B_i,  mu, rho, sigma_C, k, lambda, gamma, 
       # when the total copy number is 2, the ccf value will be NA, so here we assume ccf is 1 for all diploid segments
 
       if( m + n > 0 ){
-        if( ccf < 0.1 & m + n == 2 & n ==0){
+        if( ccf < diploidccfcut & m + n == 2 & n ==0){
           ccf <- 1
         }
         minor <- (1-rho) * 1 + rho*( ccf*n + (1-ccf)*1)
@@ -492,6 +522,8 @@ CalSegmentLikelihood <- function(C_i, B_i,  mu, rho, sigma_C, k, lambda, gamma, 
 #' @param lambda Numeric. Exponential decay parameter for the prior.
 #' @param gamma Numeric. Weight for the prior in the likelihood calculation.
 #' @param epsilon Numeric. Small value to avoid log(0) and zero parameters in beta.
+#' @param maxccf Numeric. Candidate allele combinations with ccf above this value are discarded (default: 1.3).
+#' @param ccfmin,ccfmax,maxcn,diploidccfcut,bio_diff Passed to \code{\link{CalSegmentLikelihood}} (defaults 0.2, 1, 10, 0.1, NULL).
 #'
 #' @return A data frame with the segment likelihoods and all columns from \code{\link{CalSegmentLikelihood}}, plus \code{index} and \code{Tag}.
 #'
@@ -501,7 +533,9 @@ CalSegmentLikelihood <- function(C_i, B_i,  mu, rho, sigma_C, k, lambda, gamma, 
 #'
 #' @importFrom dplyr filter mutate
 #' @export
-Callikelihood <- function(mu, rho, data, sigma_C, lambda, gamma, epsilon) {
+Callikelihood <- function(mu, rho, data, sigma_C, lambda, gamma, epsilon,
+                          maxccf = 1.3, ccfmin = 0.2, ccfmax = 1, maxcn = 10,
+                          diploidccfcut = 0.1, bio_diff = NULL) {
   MAF_likelihood <- lapply( 1:nrow(data), function(i) {
     C_i <- data$Segcov[i]
     B_i <- data$MAF[i]
@@ -516,10 +550,13 @@ Callikelihood <- function(mu, rho, data, sigma_C, lambda, gamma, epsilon) {
                                                k = k_i,
                                                lambda = lambda,
                                                gamma = gamma,
-                                               epsilon= epsilon )
-    ## if the ccf is higher than 1.2 will be removed
+                                               epsilon= epsilon,
+                                               ccfmin = ccfmin, ccfmax = ccfmax,
+                                               maxcn = maxcn, diploidccfcut = diploidccfcut,
+                                               bio_diff = bio_diff )
+    ## if the ccf is higher than maxccf (default 1.3) will be removed
     segment_likelihood <- segment_likelihood %>%
-      dplyr::filter(is.na( ccf ) |ccf <= 1.3 ) %>%
+      dplyr::filter(is.na( ccf ) |ccf <= maxccf ) %>%
       dplyr::mutate( index = index_i,
               Tag = Tag_i )
 
@@ -544,6 +581,10 @@ Callikelihood <- function(mu, rho, data, sigma_C, lambda, gamma, epsilon) {
 #' @param purity_sf Data frame or tibble. Grid of purity and scale factor values to evaluate; must include columns \code{mu} and \code{rho}.
 #' @param data Data frame or tibble. Segment data (see \code{\link{Callikelihood}} for required columns).
 #' @param sigma_C Numeric. Parameter for segment likelihood (passed to \code{Callikelihood}).
+#' @param lambda Numeric. Decay rate of the exponential prior (default: 1).
+#' @param gamma Numeric. Weight of the log prior (default: 1).
+#' @param epsilon Numeric. Small constant for the beta parameters (default: 0.01).
+#' @param maxccf,ccfmin,ccfmax,maxcn,diploidccfcut,bio_diff Passed to \code{\link{Callikelihood}} (defaults 1.3, 0.2, 1, 10, 0.1, NULL).
 #'
 #' @return A data frame with all likelihoods for each segment and each (mu, rho) combination, with NA minor alleles removed and NA ccf values set to 1.
 #'
@@ -552,7 +593,9 @@ Callikelihood <- function(mu, rho, data, sigma_C, lambda, gamma, epsilon) {
 #' # RunCallikelihood(purity_sf, data, sigma_C = 0.1, lambda = 1, gamma = 1, epsilon = 0.01)
 #'
 #' @export
-RunCallikelihood <- function( purity_sf, data, sigma_C, lambda = 1, gamma = 1, epsilon = 0.01){
+RunCallikelihood <- function( purity_sf, data, sigma_C, lambda = 1, gamma = 1, epsilon = 0.01,
+                              maxccf = 1.3, ccfmin = 0.2, ccfmax = 1, maxcn = 10,
+                              diploidccfcut = 0.1, bio_diff = NULL){
 
   results_ll <- lapply(1:nrow(purity_sf ), function(n) {
     mu <- purity_sf[n,"mu"]
@@ -560,10 +603,13 @@ RunCallikelihood <- function( purity_sf, data, sigma_C, lambda = 1, gamma = 1, e
     tmp_result <- Callikelihood(mu = mu,
                                 rho = rho,
                                 data = data,
-                                sigma_C = var_sf,
+                                sigma_C = sigma_C,
                                 lambda = lambda,
                                 gamma = gamma,
-                                epsilon = epsilon
+                                epsilon = epsilon,
+                                maxccf = maxccf, ccfmin = ccfmin, ccfmax = ccfmax,
+                                maxcn = maxcn, diploidccfcut = diploidccfcut,
+                                bio_diff = bio_diff
     )
     return(tmp_result)
   })
@@ -587,6 +633,9 @@ RunCallikelihood <- function( purity_sf, data, sigma_C, lambda = 1, gamma = 1, e
 #' @param results A data frame or tibble containing all possible calls for each segment, with columns including:
 #' \code{Segcov}, \code{MAF}, \code{mu}, \code{rho}, \code{index}, \code{major}, \code{minor}, \code{ccf},
 #' \code{MAF_likelihood}, \code{Bio_diff}, \code{maf_ll}, \code{cov_diff}, etc.
+#' @param maxccf Numeric. Combinations with ccf above this value are not eligible (default: 1.3).
+#' @param subclonalccfmin,subclonalccfmax Numeric. A second-ranked combination whose ccf lies in this range (and has maf_ll >= the first) replaces a diploid first call as a subclonal event (defaults 0.3, 1).
+#' @param maxccfmaf Numeric. If the first call's ccf_MAF is at or above this value the second-ranked call is chosen (default: 1.3).
 #'
 #' @return A data frame or tibble with the most likely call per segment, including a \code{log_MAF_likelihood} column.
 #'
@@ -598,7 +647,7 @@ RunCallikelihood <- function( purity_sf, data, sigma_C, lambda = 1, gamma = 1, e
 #' @importFrom dplyr filter mutate group_by group_modify arrange slice_max ungroup select rows_update slice_head between row_number n
 #' @importFrom tidyr unnest_wider
 #' @noRd
-SelectCallpersegment <- function( results ){
+SelectCallpersegment <- function( results, maxccf = 1.3, subclonalccfmin = 0.3, subclonalccfmax = 1, maxccfmaf = 1.3 ){
   # Assign extremely small likelihood for likelihood 0 term
   likelihood_min <- results %>% dplyr::filter( MAF_likelihood != 0 )
   likelihood_min <- min(likelihood_min$MAF_likelihood, na.rm = T)
@@ -609,7 +658,7 @@ SelectCallpersegment <- function( results ){
       cov_diff = abs(Segcov - expected_cov) )
   #1. choose top likelihood allele combinations for each segment
   top_likelihood_rows <- results %>%
-    dplyr::filter( ccf <= 1.3) %>%
+    dplyr::filter( ccf <= maxccf) %>%
     dplyr::group_by(Segcov, MAF, mu, rho, index) %>%
     dplyr::group_modify(~ {
       .x %>%
@@ -625,8 +674,8 @@ SelectCallpersegment <- function( results ){
             ## if the first call is ref, but the second call is a subclonal has ccf > 0.3 and the maf_ll of the second call
             ## is higher than the first call then choose second one,
             ## when the first call ccf_MAF is higher than 1.3 then choose the second one, this is to avoid choos something is really off from the MAF.
-            ( ( minor[1] == 1 & major[1] == 1 &  between(ccf[2], 0.3, 1) & maf_ll[2] >= maf_ll[1] ) ) |
-              ( ccf_MAF[1] >= 1.3) ,
+            ( ( minor[1] == 1 & major[1] == 1 &  between(ccf[2], subclonalccfmin, subclonalccfmax) & maf_ll[2] >= maf_ll[1] ) ) |
+              ( ccf_MAF[1] >= maxccfmaf) ,
             2, 1
           )
         ) %>%
@@ -724,6 +773,7 @@ FindTier1Models<- function(values, fold) {
 #' @param df Data frame or tibble. All segment call likelihoods (see \code{\link{ExtractCall}}).
 #' @param seg Data frame or tibble. Segment information.
 #' @param gender gender options to be passed to \code{\link{RefineCalls}}.
+#' @param minprobesdis Integer. Segments with MAF_Probes at or below this value get distance 0 (default: 50).
 #'
 #' @return A data frame with one row per model, including columns:
 #'   \item{mu}{Mutation multiplicity.}
@@ -738,7 +788,7 @@ FindTier1Models<- function(values, fold) {
 #'
 #' @importFrom dplyr filter mutate arrange
 #' @noRd
-SelectModelByDis <- function(tier1, df, seg, gender){
+SelectModelByDis <- function(tier1, df, seg, gender, minprobesdis = 50){
 
 
   tier1_dis <- lapply(1:nrow(tier1), function(index){
@@ -750,7 +800,7 @@ SelectModelByDis <- function(tier1, df, seg, gender){
     tmp_call <- RefineCalls(df = tmp_call, max_L_mu = tmp_mu, max_L_rho = tmp_rho, gender = gender )
     tmp_call <- tmp_call %>%
       dplyr::mutate(dis_integer_CN = abs(CNF_correct - CN) ) %>%
-      dplyr::mutate( dis_integer_CN = ifelse(MAF_Probes <= 50, 0, dis_integer_CN ))
+      dplyr::mutate( dis_integer_CN = ifelse(MAF_Probes <= minprobesdis, 0, dis_integer_CN ))
 
     tmp_diploid_call <- tmp_call %>%
       dplyr::filter( CN == 2 )
@@ -791,11 +841,13 @@ SelectModelByDis <- function(tier1, df, seg, gender){
 #' Estimates the minimum tumor purity based on the lowest MAF among segments tagged as "Include".
 #'
 #' @param df A data frame or tibble containing at least the columns \code{MAF} and \code{Tag}.
+#' @param mafcutoff Numeric. Minimum purity is only inferred when the lowest included MAF is below this value (default: 0.4).
+#' @param margin Numeric. Safety margin subtracted from the inferred minimum purity (default: 0.05).
 #'
 #' @return Numeric. The estimated minimum tumor purity, or 0 if no suitable segments are found.
 #'
 #' @details
-#' Only rows with \code{Tag == "Include"} are considered. If the minimum MAF is less than 0.4, the minimum purity is estimated as \code{max((0.5 - min\_MAF) / 0.5 - 0.05, 0)}. Otherwise, returns 0.
+#' Only rows with \code{Tag == "Include"} are considered. If the minimum MAF is less than \code{mafcutoff} (0.4), the minimum purity is estimated as \code{max((0.5 - min\_MAF) / 0.5 - margin, 0)} with \code{margin} = 0.05. Otherwise, returns 0.
 #'
 #' @importFrom dplyr filter arrange
 #' @examples
@@ -803,7 +855,7 @@ SelectModelByDis <- function(tier1, df, seg, gender){
 #' EstimateMinPurity(df)
 #'
 #' @noRd
-EstimateMinPurity <- function( df ){
+EstimateMinPurity <- function( df, mafcutoff = 0.4, margin = 0.05 ){
 
   df <- df %>%
     dplyr::filter( Tag == "Include" ) %>%
@@ -811,9 +863,9 @@ EstimateMinPurity <- function( df ){
   if( nrow(df ) > 0 ){
 
     min_MAF <- df[1,"MAF"] %>% as.numeric()
-    if( min_MAF < 0.4 ){
+    if( min_MAF < mafcutoff ){
       min_purity <- (0.5- min_MAF)/0.5
-      min_purity <- max(min_purity - 0.05, 0)
+      min_purity <- max(min_purity - margin, 0)
     }else{min_purity <- 0}
 
   }else{min_purity <- 0}
@@ -835,6 +887,7 @@ EstimateMinPurity <- function( df ){
 #' @param gender Character. Sample gender ("male" or "female").
 #' @param callcov Numeric. Subclonal events calling cutoff based on CNF.
 #' @param modelminAIsize Numeric. Minimum segment size for model inclusion.
+#' @param callthresholds List from \code{\link{CallThresholds}} (default \code{NULL} = all defaults).
 #'
 #' @return A list of length equal to \code{nrow(tier1)}. Each element is a list with:
 #'   \item{calls}{Refined segment calls for the model.}
@@ -848,7 +901,7 @@ EstimateMinPurity <- function( df ){
 #' # RefineTier1Models(tier1, results, top_likelihood_rows, likelihood_min, seg, modelminprobes = 20, gender = "female", callcov = 0.3, modelminAIsize = 500000)
 #'
 #' @noRd
-RefineTier1Models <- function( tier1, results, top_likelihood_rows, likelihood_min, seg, modelminprobes, gender, callcov,modelminAIsize  ){
+RefineTier1Models <- function( tier1, results, top_likelihood_rows, likelihood_min, seg, modelminprobes, gender, callcov,modelminAIsize, callthresholds = NULL  ){
 
   tier1_refine_tmp <- lapply( 1:nrow(tier1),function(i){
     tmp_mu <- as.numeric(tier1[i,"mu"])
@@ -856,8 +909,8 @@ RefineTier1Models <- function( tier1, results, top_likelihood_rows, likelihood_m
 
     ## extract and refine indivisual calls
     tmp_call <- ExtractCall(df = top_likelihood_rows,max_L_mu = tmp_mu,max_L_rho = tmp_rho, seg = seg)
-    tmp_call <- RefineCalls(df = tmp_call,max_L_mu = tmp_mu, max_L_rho = tmp_rho, gender = gender)
-    tmp_call <- RefineCallsSecond(df = tmp_call,results = results,final_mu = tmp_mu, final_rho = tmp_rho, gender = gender, callcov = callcov)
+    tmp_call <- RefineCalls(df = tmp_call,max_L_mu = tmp_mu, max_L_rho = tmp_rho, gender = gender, callthresholds = callthresholds)
+    tmp_call <- RefineCallsSecond(df = tmp_call,results = results,final_mu = tmp_mu, final_rho = tmp_rho, gender = gender, callcov = callcov, callthresholds = callthresholds)
     tmp_model_call <- tmp_call %>%
       dplyr::filter( ! Chromosome %in% c("X","Y")) %>%
       dplyr::filter( size >= modelminAIsize & FILTER != "FAILED"  & MAF_Probes >= modelminprobes ) %>%
@@ -944,6 +997,8 @@ Groupvalues <- function(x) {
 #' Clusters models by total likelihood, diploid and nondiploid distance to integer copy number, and selects the best (mu, rho) model.
 #'
 #' @param models_dis A data frame or tibble with model metrics, including columns: \code{total_log_likelihood}, \code{diploid_distance_to_integer}, \code{nondiploid_distance_to_integer}, \code{ploidy}, \code{mu}, \code{rho}, \code{diploid_n}, etc.
+#' @param minclustermodels Integer. If the best distance cluster holds this many models or fewer it is merged into the next cluster (default: 3).
+#' @param likelihoodclustermax Integer. Models in the best distance clusters are promoted to likelihood cluster 1 when their likelihood cluster index is below this value and total log-likelihood is positive (default: 5).
 #'
 #' @return A list with:
 #'   \item{Final_mu}{Best model's mutation multiplicity.}
@@ -962,7 +1017,7 @@ Groupvalues <- function(x) {
 #' # ClusterModels(models_dis)
 #'
 #' @noRd
-ClusterModels <- function( models_dis ){
+ClusterModels <- function( models_dis, minclustermodels = 3, likelihoodclustermax = 5 ){
 
   ## Group models based on total likelihood, diploid distance to integer and nondiploid distance to integer when there is
   ## andy nondiploid regions
@@ -996,13 +1051,13 @@ ClusterModels <- function( models_dis ){
     dplyr::filter( nondiploid_distance_cluster == 1 & diploid_n > 0  ) %>%
     nrow()
 
-  if(diploid_distance_cluster1_check <= 3  ){
+  if(diploid_distance_cluster1_check <= minclustermodels  ){
     models_dis <- models_dis %>%
       dplyr::mutate( diploid_distance_cluster =
                 ifelse( diploid_distance_cluster > 1, diploid_distance_cluster - 1, diploid_distance_cluster ) )
 
   }
-  if(nondiploid_distance_cluster1_check <= 3  ){
+  if(nondiploid_distance_cluster1_check <= minclustermodels  ){
     models_dis <- models_dis %>%
       dplyr::mutate( nondiploid_distance_cluster =
                 ifelse( nondiploid_distance_cluster > 1, nondiploid_distance_cluster - 1, nondiploid_distance_cluster ))
@@ -1026,7 +1081,7 @@ ClusterModels <- function( models_dis ){
       dplyr::rowwise() %>%
       dplyr::mutate( total_likelihood_cluster_update = ifelse( diploid_distance_cluster ==1 &
                                                           nondiploid_distance_cluster ==1 &
-                                                          total_likelihood_cluster < 5 &
+                                                          total_likelihood_cluster < likelihoodclustermax &
                                                           total_log_likelihood > 0 ,
                                                         1,total_likelihood_cluster ))
     models_dis <- models_dis %>%
@@ -1068,7 +1123,12 @@ ClusterModels <- function( models_dis ){
 #' @param modelminAIsize Numeric. Minimum segment size for model inclusion.
 #' @param modelminprobes Integer. Minimum number of probes for model inclusion.
 #' @param minsf Numeric. Minimum scale factor will be estimated. default is 0.4. range 0~0.4.
-#'
+#' @param tier1foldmin,tier1foldmax Numeric. Range of elbow fold-factors tried (in steps of 1) when defining Tier 1 models (defaults 3 and 15).
+#' @param tier1size Integer. Minimum number of top-likelihood models kept as Tier 1 (default: 50).
+#' @param minmodels Integer. If this many or fewer models pass the minimum purity filter, the \code{minmodels} highest-purity models are used instead (default: 3).
+#' @param minpuritymaf,minpuritymargin Numeric. Passed to \code{EstimateMinPurity} as \code{mafcutoff} and \code{margin} (defaults 0.4, 0.05).
+#' @param minclustermodels,likelihoodclustermax Passed to \code{ClusterModels} (defaults 3, 5).
+#' @param callthresholds List from \code{\link{CallThresholds}} (default \code{NULL} = all defaults).
 #'
 #' @return A list with:
 #'   \item{Final_model}{The final selected model (see \code{\link{ClusterModels}}).}
@@ -1087,10 +1147,14 @@ ClusterModels <- function( models_dis ){
 #' # SelectFinalModel(top_likelihood_rows, groupinfo, prefix = "Sample1", gender = "female", out_dir = "results/",model_source = "Coverage + MAF", callcov = 0.3,modelminAIsize=5000000, modelminprobes= 20)
 #'
 #' @export
-SelectFinalModel <- function( results, top_likelihood_rows, groupinfo, prefix, gender, out_dir,model_source,seg, callcov,modelminAIsize, modelminprobes,minsf ){
+SelectFinalModel <- function( results, top_likelihood_rows, groupinfo, prefix, gender, out_dir,model_source,seg, callcov,modelminAIsize, modelminprobes,minsf,
+                              tier1foldmin = 3, tier1foldmax = 15, tier1size = 50, minmodels = 3,
+                              minpuritymaf = 0.4, minpuritymargin = 0.05,
+                              minclustermodels = 3, likelihoodclustermax = 5,
+                              callthresholds = NULL ){
   # Remove all possible homozygous deletion segments
 
-  min_purity <- EstimateMinPurity(groupinfo)
+  min_purity <- EstimateMinPurity(groupinfo, mafcutoff = minpuritymaf, margin = minpuritymargin)
   tmp <- top_likelihood_rows
 
   likelihood_min <- min(tmp[which(tmp$MAF_likelihood !=0),"log_MAF_likelihood"], na.rm = T)
@@ -1125,13 +1189,13 @@ SelectFinalModel <- function( results, top_likelihood_rows, groupinfo, prefix, g
 
 
   tier1_index <- 1
-  fold <- 3
-  while( tier1_index <= 50 && fold <= 15 ){
+  fold <- tier1foldmin
+  while( tier1_index <= tier1size && fold <= tier1foldmax ){
     tier1_index <- FindTier1Models(values = models$total_log_likelihood, fold = fold)
     fold <- fold + 1
   }
-  if(tier1_index <= 50){
-    tier1_index <- 50
+  if(tier1_index <= tier1size){
+    tier1_index <- tier1size
   }
 
   tier1 <- models[c(1:tier1_index),]
@@ -1145,7 +1209,8 @@ SelectFinalModel <- function( results, top_likelihood_rows, groupinfo, prefix, g
                                    modelminprobes = modelminprobes,
                                    gender = gender,
                                    callcov = callcov,
-                                   modelminAIsize = modelminAIsize
+                                   modelminAIsize = modelminAIsize,
+                                   callthresholds = callthresholds
                                    )
 
   refined_calls <- do.call(rbind, lapply(tier1_calls, function(x) x$calls))
@@ -1163,13 +1228,13 @@ SelectFinalModel <- function( results, top_likelihood_rows, groupinfo, prefix, g
   tier1_dis_fil <- refined_models %>%
     dplyr::filter( rho >= min_purity )
 
-  if( nrow(tier1_dis_fil) <= 3){
+  if( nrow(tier1_dis_fil) <= minmodels){
     tier1_dis_fil <- refined_models %>%
       dplyr::arrange( desc(rho) ) %>%
-      dplyr::slice(c(1:3))
+      dplyr::slice(c(1:minmodels))
   }
 
-  Final_model <- ClusterModels(models_dis = tier1_dis_fil )
+  Final_model <- ClusterModels(models_dis = tier1_dis_fil, minclustermodels = minclustermodels, likelihoodclustermax = likelihoodclustermax )
 
 
   ## udpate the models table
@@ -1243,6 +1308,7 @@ ExtractCall <- function( df, max_L_mu, max_L_rho, seg  ){
 #' @param max_L_mu Numeric. The selected value of mutation multiplicity (\code{mu}).
 #' @param max_L_rho Numeric. The selected value of tumor purity (\code{rho}).
 #' @param gender Character. Gender female or male.
+#' @param callthresholds List from \code{\link{CallThresholds}} (default \code{NULL} = all defaults).
 #'
 #' @return A data frame or tibble with refined segment calls, ordered by chromosome and start position.
 #'
@@ -1252,7 +1318,8 @@ ExtractCall <- function( df, max_L_mu, max_L_rho, seg  ){
 #' # RefineCalls(df, max_L_mu = 1, max_L_rho = 0.7, gender = "female")
 #'
 #' @noRd
-RefineCalls<- function( df , max_L_mu, max_L_rho, gender){
+RefineCalls<- function( df , max_L_mu, max_L_rho, gender, callthresholds = NULL){
+  th <- FillThresholds(callthresholds)
   ## Refine the values and calls according to the final model
   chrom_levels <- c(c(1:22,"X","Y"))
   col_name <- c("Chromosome", "Start", "End","size", "Num_Probes", "Call", "ccf", "ccf_MAF",
@@ -1280,10 +1347,13 @@ RefineCalls<- function( df , max_L_mu, max_L_rho, gender){
                               minor = minor,
                               Chromosome = Chromosome,
                               gender = gender,
-                              CNF_correct = CNF_correct) ) %>%
+                              CNF_correct = CNF_correct,
+                              malexgain = th$malexgain, malexloss = th$malexloss,
+                              femalexgain = th$femalexgain, femalexloss = th$femalexloss,
+                              nomodelgain = th$nomodelgain, nomodelloss = th$nomodelloss) ) %>%
     dplyr::mutate( CN = ifelse( !(is.na(minor) | is.na(major)),
                          major + minor ,
-                         RoundCN(Chrom = Chromosome, Call = Call, CNF = CNF_correct, gender = gender ))) %>%
+                         RoundCN(Chrom = Chromosome, Call = Call, CNF = CNF_correct, gender = gender, roundtol = th$roundtol ))) %>%
     dplyr::select( all_of( col_name )  ) %>%
     dplyr::mutate( Chromosome = factor(Chromosome,levels = chrom_levels)) %>%
     dplyr::arrange( Chromosome, Start ) %>%
@@ -1303,6 +1373,7 @@ RefineCalls<- function( df , max_L_mu, max_L_rho, gender){
 #' @param final_rho Numeric. The selected value of tumor purity (\code{rho}).
 #' @param gender Character. Sample gender ("male" or "female").
 #' @param callcov Numeric. Subclonal events calling cutoff based on coverage.
+#' @param callthresholds List from \code{\link{CallThresholds}} (default \code{NULL} = all defaults). Fields \code{badcovdiff}, \code{badccf}, \code{subclonalmaf}, \code{subclonalcovdiff}, \code{roughmaf}, \code{cnlohmaf}, \code{cnlohcnfmin}, \code{cnlohcnfmax}, \code{cnmixdiff} and the CallWTModel cutoffs are used here.
 #'
 #' @return A data frame or tibble with further refined segment calls, including updated columns such as \code{ccf_COV}, \code{ccf_final}, and \code{CN_mix}.
 #'
@@ -1314,7 +1385,8 @@ RefineCalls<- function( df , max_L_mu, max_L_rho, gender){
 #' # RefineCallsSecond(df, results, final_mu = 1, final_rho = 0.7, gender = "female", callcov = 0.3)
 #'
 #' @noRd
-RefineCallsSecond <- function( df, results, final_mu, final_rho, gender, callcov ){
+RefineCallsSecond <- function( df, results, final_mu, final_rho, gender, callcov, callthresholds = NULL ){
+  th <- FillThresholds(callthresholds)
   # refine individual call that not matching cov profile and AI profile
   col_name <- c("Chromosome", "Start", "End","size", "Num_Probes", "Call", "ccf", "ccf_MAF",
                 "Segment_Mean", "CNF_correct", "major", "minor", "CN",
@@ -1327,13 +1399,13 @@ RefineCallsSecond <- function( df, results, final_mu, final_rho, gender, callcov
   df <- df %>%
     dplyr::mutate( cov_diff = abs( CNF_correct - CN) )
   bad <- df %>%
-    dplyr::filter( ( cov_diff >= 0.6 & ccf <= 0.8 & ! is.na(MAF)  ) |
-              ( cov_diff >= 0.6 & ccf == 1 & ! is.na(MAF) ) |
+    dplyr::filter( ( cov_diff >= th$badcovdiff & ccf <= th$badccf & ! is.na(MAF)  ) |
+              ( cov_diff >= th$badcovdiff & ccf == 1 & ! is.na(MAF) ) |
               ( cov_diff >= callcov & CN == 2 & (!is.na(MAF)) & MAF != 0.5 ) |
-              ( CN == 2 & !is.na( MAF ) & MAF <= 0.44 & Call == "REF" & cov_diff >= 0.3 )  ) ## possible missed subclonal event
+              ( CN == 2 & !is.na( MAF ) & MAF <= th$subclonalmaf & Call == "REF" & cov_diff >= th$subclonalcovdiff )  ) ## possible missed subclonal event
   bad <- bad %>%
     dplyr::mutate( rough_round = round(CNF_correct) ) %>%
-    dplyr::filter( ! ( rough_round != CN & rough_round == 2 & (!is.na(MAF)) & MAF <= 0.46 ) ) %>%
+    dplyr::filter( ! ( rough_round != CN & rough_round == 2 & (!is.na(MAF)) & MAF <= th$roughmaf ) ) %>%
     dplyr::select( - rough_round)
 
   if( nrow(bad) > 0 ){
@@ -1366,7 +1438,10 @@ RefineCallsSecond <- function( df, results, final_mu, final_rho, gender, callcov
                                      minor = minor,
                                      Chromosome = Chromosome,
                                      gender = gender,
-                                     CNF_correct = CNF_correct) )
+                                     CNF_correct = CNF_correct,
+                                     malexgain = th$malexgain, malexloss = th$malexloss,
+                              femalexgain = th$femalexgain, femalexloss = th$femalexloss,
+                              nomodelgain = th$nomodelgain, nomodelloss = th$nomodelloss) )
 
 
         if( nrow(tmp) > 0){
@@ -1385,7 +1460,7 @@ RefineCallsSecond <- function( df, results, final_mu, final_rho, gender, callcov
   ## Double check CNLOH
    bad2 <- df %>%
      rowwise() %>%
-     dplyr::filter( CN == 2 & Call == "REF" & !is.na(MAF) & MAF <= 0.42 & CNF_correct <= 2.3 & CNF_correct >= 1.7 )
+     dplyr::filter( CN == 2 & Call == "REF" & !is.na(MAF) & MAF <= th$cnlohmaf & CNF_correct <= th$cnlohcnfmax & CNF_correct >= th$cnlohcnfmin )
    if(nrow(bad2) > 0){
 
      bad2 <- bad2 %>%
@@ -1408,7 +1483,7 @@ RefineCallsSecond <- function( df, results, final_mu, final_rho, gender, callcov
     dplyr::rowwise() %>%
     dplyr::mutate( ccf = ifelse( ccf > 1, 1 , ccf)) %>%
     dplyr::mutate( ccf_MAF = ifelse( ccf_MAF > 1, 1, ccf_MAF )) %>%
-    dplyr::mutate( CN_mix = ifelse( CN %% 2 != 0 & abs(ccf - ccf_MAF) >= 0.3 & ccf_MAF != 0  , "CN_Mix", "No")) %>%
+    dplyr::mutate( CN_mix = ifelse( CN %% 2 != 0 & abs(ccf - ccf_MAF) >= th$cnmixdiff & ccf_MAF != 0  , "CN_Mix", "No")) %>%
     dplyr::mutate( ccf_final = ifelse( minor == 0 , ccf_MAF, ccf ) ) %>%
     dplyr::mutate( ccf_final = ifelse( Call == "REF", NA, ccf_final ) )
 

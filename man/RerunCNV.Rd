@@ -12,6 +12,7 @@ RerunCNV(
   gender,
   raw,
   callcov = 0.3,
+  callthresholds = CallThresholds(),
   dicovsf = NULL,
   purity = NULL,
   chromosome = NULL,
@@ -37,6 +38,8 @@ RerunCNV(
 
 \item{callcov}{Numeric. Subclonal events calling cutoff based on coverage.}
 
+\item{callthresholds}{List from \code{\link{CallThresholds}} with the refinement cutoffs (default \code{CallThresholds()}, i.e. the cutoffs used by \code{RunModelLikelihood} by default).}
+
 \item{dicovsf}{Numeric or character. Desired scale factor or range (e.g., \code{0.9}, \code{"0.9:1.1"}). Optional.}
 
 \item{purity}{Numeric or character. Desired purity or range (e.g., \code{0.5}, \code{"0.5:0.7"}). Optional.}
@@ -49,7 +52,7 @@ RerunCNV(
 
 \item{mode}{Character. Rerun mode: either \code{"model"} or \code{"region"}.}
 
-\item{out_dir}{Character. Output file path for the final calls.}
+\item{out_dir}{Character. Output directory; final calls are written to \code{<out_dir>/<prefix>_final_calls.tsv}.}
 
 \item{prefix}{Character. Prefix for the output.}
 }
@@ -64,7 +67,7 @@ When \code{mode = "region"}, \code{chromosome} must be set. If only \code{chromo
 
 When \code{mode = "model"}, at least one of \code{dicovsf} or \code{purity} must be set. Both can be specified as single values or as ranges (e.g., "0.9:1.1").
 
-This function enables re-calling of CNV segments using user-specified purity and/or size factor (SF), or by defining a diploid region for normalization. It supports both "model" and "region" rerun modes. The resulting calls are written to \code{out_file}.
+This function enables re-calling of CNV segments using user-specified purity and/or size factor (SF), or by defining a diploid region for normalization. It supports both "model" and "region" rerun modes. The resulting calls are written to \code{<out_dir>/<prefix>_final_calls.tsv}.
 }
 \examples{
 \dontrun{

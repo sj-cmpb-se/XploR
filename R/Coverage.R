@@ -61,6 +61,10 @@ CalMAD <- function( chrom, start, end, cr, covminvalleydrop, covminproportion, c
   tmp <- cr %>%
     dplyr::filter( CONTIG == chrom & START >= start & END <= end ) %>%
     dplyr::filter( is.finite(LOG2_COPY_RATIO) )
+  # Guard: segments with < 2 finite bins cannot be assessed (single point: MAD 0, one peak)
+  if (nrow(tmp) < 2) {
+    return(list(cov_mad = 0, cov_peak_count = ifelse(nrow(tmp) >= 1, 1, 0)))
+  }
   variance <- calmad(x = tmp$LOG2_COPY_RATIO)
   cov_distribution <- find_peaks(tmp$LOG2_COPY_RATIO, min_valley_drop = covminvalleydrop )
   cov_distribution <- cov_distribution %>% dplyr::filter( proportion >= covminproportion ) %>% dplyr::arrange( - proportion)
@@ -119,6 +123,10 @@ FixsegmentMean<- function( sm, gatkgender, pipeline_gender ){
 #' @param covminvalleydrop minimum valley drop in the finding peaks, default is 0.1
 #' @param covminproportion minimum proportion of peak in the finding peaks, default is 0.2
 #' @param covminpeakdiff minimum peak difference in the finding peaks, default is 0.5
+#' @param out_dir Output directory for the gender file.
+#' @param prefix Output file prefix.
+#' @param genderratio Numeric. Male if X baseline coverage <= autosome baseline / genderratio. Default 1.5.
+#' @param genderminprobes Integer. Minimum probes of autosomal segments used for the baseline. Default 500.
 #'
 #' @return Character. Predicted gender ("male" or "female").
 #'
@@ -128,7 +136,9 @@ FixsegmentMean<- function( sm, gatkgender, pipeline_gender ){
 Runcheckgender <- function( cov, cr, seg, gender, out_dir, prefix,
                             covminvalleydrop = 0.1,
                             covminproportion = 0.2,
-                            covminpeakdiff = 0.5){
+                            covminpeakdiff = 0.5,
+                            genderratio = 1.5,
+                            genderminprobes = 500){
 
   seg_df <- data.table::fread(seg) %>%
     dplyr::mutate(size = End - Start)
@@ -146,7 +156,9 @@ Runcheckgender <- function( cov, cr, seg, gender, out_dir, prefix,
   seg_df <- CheckGender(cov = cov_df, seg = seg_df, gender = gender, cr = cr_df,
                         covminvalleydrop = covminvalleydrop,
                         covminproportion = covminproportion,
-                        covminpeakdiff = covminpeakdiff)
+                        covminpeakdiff = covminpeakdiff,
+                        genderratio = genderratio,
+                        genderminprobes = genderminprobes)
   gender <- as.character(seg_df$pipeline_gender[1])
   outFile <- file.path(out_dir, paste0(prefix, "_gender.txt"))
   write.table(gender,file=outFile,quote = F,row.names = F)
@@ -164,12 +176,15 @@ Runcheckgender <- function( cov, cr, seg, gender, out_dir, prefix,
 #' @param covminvalleydrop minimum valley drop in the finding peaks
 #' @param covminproportion minimum proportion of peak in the finding peaks
 #' @param covminpeakdiff minimum peak difference in the finding peaks
+#' @param genderratio Numeric. Sample is called male when X baseline coverage <= autosome baseline / genderratio. Default 1.5.
+#' @param genderminprobes Integer. Autosomal GATK segments need at least this many probes to be used for the autosome baseline. Default 500.
 #'
 #' @return Modified segmentation seg data frame with gender information
 #' @importFrom dplyr filter rowwise mutate
 #' @importFrom stats median
 #' @noRd
-CheckGender <- function( cov, cr, seg, gender, covminvalleydrop, covminproportion, covminpeakdiff ){
+CheckGender <- function( cov, cr, seg, gender, covminvalleydrop, covminproportion, covminpeakdiff,
+                         genderratio = 1.5, genderminprobes = 500 ){
   ## check what is the baseline cov is used in autosome and x and Y separately.
 
   seg <- seg %>%
@@ -186,7 +201,7 @@ CheckGender <- function( cov, cr, seg, gender, covminvalleydrop, covminproportio
 
   autobasecov <- seg %>%
     dplyr::filter( ! Chromosome %in% c("X","Y") ) %>%
-    dplyr::filter( Num_Probes >= 500 )
+    dplyr::filter( Num_Probes >= genderminprobes )
  # autobasecov <- median(autobasecov$Baseline_cov)
   autobasecov <- sum(autobasecov$Baseline_cov * autobasecov$Num_Probes) /sum( autobasecov$Num_Probes)
   xbasecov <- seg %>% dplyr::filter( Chromosome == "X" )
@@ -204,7 +219,7 @@ CheckGender <- function( cov, cr, seg, gender, covminvalleydrop, covminproportio
   print( paste0("X chromosome baseline cov is: ", xbasecov))
 
   print( paste0("The X baseline cov/autosome is: ", xbasecov/autobasecov))
-  if( xbasecov <= autobasecov/1.5 ){
+  if( xbasecov <= autobasecov/genderratio ){
     gatkgender <- "male"
   }else{gatkgender <- "female"}
 

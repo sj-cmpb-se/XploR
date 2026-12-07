@@ -4,7 +4,21 @@
 \alias{Callikelihood}
 \title{Calculate Likelihood for Each \eqn{\mu} and \eqn{\rho} Combination}
 \usage{
-Callikelihood(mu, rho, data, sigma_C, lambda, gamma, epsilon)
+Callikelihood(
+  mu,
+  rho,
+  data,
+  sigma_C,
+  lambda,
+  gamma,
+  epsilon,
+  maxccf = 1.3,
+  ccfmin = 0.2,
+  ccfmax = 1,
+  maxcn = 10,
+  diploidccfcut = 0.1,
+  bio_diff = NULL
+)
 }
 \arguments{
 \item{mu}{Numeric. Diploid coverage scale factor (e.g. A value of 1 indicates that the segment mean from GATK does not require adjustment. Additionally, the pseudo-diploid coverage is set to 100.).}
@@ -20,6 +34,10 @@ Callikelihood(mu, rho, data, sigma_C, lambda, gamma, epsilon)
 \item{gamma}{Numeric. Weight for the prior in the likelihood calculation.}
 
 \item{epsilon}{Numeric. Small value to avoid log(0) and zero parameters in beta.}
+
+\item{maxccf}{Numeric. Candidate allele combinations with ccf above this value are discarded (default: 1.3).}
+
+\item{ccfmin, ccfmax, maxcn, diploidccfcut, bio_diff}{Passed to \code{\link{CalSegmentLikelihood}} (defaults 0.2, 1, 10, 0.1, NULL).}
 }
 \value{
 A data frame with the segment likelihoods and all columns from \code{\link{CalSegmentLikelihood}}, plus \code{index} and \code{Tag}.
