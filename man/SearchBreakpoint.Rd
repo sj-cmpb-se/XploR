@@ -27,7 +27,7 @@ SearchBreakpoint(
 )
 }
 \arguments{
-\item{seg_row}{Data frame row (list or tibble row) representing a single segment. Must have columns: Sample, Chromosome, Start, End, Num_Probes, Segment_Mean, Segment_Mean_raw, Count, Baseline_cov, gatk_gender, pipeline_gender, size.}
+\item{seg_row}{Data frame row (list or tibble row) representing a single segment. Must have columns: Sample, Chromosome, Start, End, Num_Probes, Segment_Mean, Count, Baseline_cov, gatk_gender, pipeline_gender, size.}
 
 \item{maf}{Data frame or tibble containing MAF data. Must include columns: Chromosome, Pos, maf.}
 
