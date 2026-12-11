@@ -905,7 +905,7 @@ BinMaf <- function(data, datatype,
 #'
 #' Refines breakpoints within a segment using minor allele frequency (MAF) data. If enough informative MAF sites are present, the segment is binned and can be split into finer regions using either stepwise merging or CBS (circular binary segmentation). Optionally, PON-based bias correction is applied to the resulting segments.
 #'
-#' @param seg_row Data frame row (list or tibble row) representing a single segment. Must have columns: Sample, Chromosome, Start, End, Num_Probes, Segment_Mean, Segment_Mean_raw, Count, Baseline_cov, gatk_gender, pipeline_gender, size.
+#' @param seg_row Data frame row (list or tibble row) representing a single segment. Must have columns: Sample, Chromosome, Start, End, Num_Probes, Segment_Mean, Count, Baseline_cov, gatk_gender, pipeline_gender, size.
 #' @param maf Data frame or tibble containing MAF data. Must include columns: Chromosome, Pos, maf.
 #' @param mergeai Numeric. Threshold for the difference in MAF (gmm_mean) between adjacent segments to allow merging under \code{"merge"} mode segmentation.
 #' @param snpmin Numeric. Minimum SNP count required for a segment to be considered as a separate segment under \code{"merge"} mode segmentation.
@@ -1059,7 +1059,6 @@ SearchBreakpoint <- function(seg_row, maf, pon_ref, gender, out_dir, prefix,
     End = seg_row$End,
     Num_Probes = seg_row$Num_Probes,
     Segment_Mean = seg_row$Segment_Mean,
-    gatk_SM_raw = seg_row$Segment_Mean_raw,
     gatk_count = seg_row$Count,
     gatk_baselinecov = seg_row$Baseline_cov,
     gatk_gender = seg_row$gatk_gender,
@@ -1109,7 +1108,6 @@ if( seg_row$Chromosome != "Y" || ( seg_row$Chromosome != "X" && gender != "male"
           End = merge_ai$End,
           Num_Probes = round(seg_row$Num_Probes * as.numeric(merge_ai$size/sum(merge_ai$size)),digits = 0),
           Segment_Mean = seg_row$Segment_Mean,
-          gatk_SM_raw = seg_row$Segment_Mean_raw,
           gatk_count = seg_row$Count,
           gatk_baselinecov = seg_row$Baseline_cov,
           gatk_gender = seg_row$gatk_gender,
@@ -1205,7 +1203,6 @@ if( seg_row$Chromosome != "Y" || ( seg_row$Chromosome != "X" && gender != "male"
         dplyr::mutate( Sample = seg_row$Sample,
                 Num_Probes = round(seg_row$Num_Probes * as.numeric(size/sum(size)) , digits =  0 ),
                 Segment_Mean = seg_row$Segment_Mean,
-                gatk_SM_raw = seg_row$Segment_Mean_raw,
                 gatk_count = seg_row$Count,
                 gatk_baselinecov = seg_row$Baseline_cov,
                 gatk_gender = seg_row$gatk_gender,
@@ -1218,7 +1215,7 @@ if( seg_row$Chromosome != "Y" || ( seg_row$Chromosome != "X" && gender != "male"
                 MAF_gmm_weight = gmm_weight
         ) %>%
         dplyr::select( -gmm_mean, -nonzero_count, -gmm_G, -gmm_weight, -each_maf) %>%
-        dplyr::relocate( Sample, Chromosome, Start, End, Num_Probes, Segment_Mean, gatk_SM_raw,
+        dplyr::relocate( Sample, Chromosome, Start, End, Num_Probes, Segment_Mean,
                   gatk_count, gatk_baselinecov, gatk_gender, pipeline_gender, cov_mad, cov_peak_count,
                   MAF, MAF_Probes, MAF_gmm_G, MAF_gmm_weight, size )
 
@@ -1591,7 +1588,7 @@ find_peaks <- function(values, min_valley_drop = 0 ){
 #'
 #' Adjusts the minor allele frequency (MAF) values in each segment
 #'
-#' @param tmp_seg Data frame or data.table. Segmented data to be corrected, must include columns: Chromosome, Start, End, Sample, Num_Probes, Segment_Mean, gatk_SM_raw, gatk_count, gatk_baselinecov, gatk_gender, pipeline_gender, MAF, MAF_Probes, MAF_gmm_G, MAF_gmm_weight, size.
+#' @param tmp_seg Data frame or data.table. Segmented data to be corrected, must include columns: Chromosome, Start, End, Sample, Num_Probes, Segment_Mean, gatk_count, gatk_baselinecov, gatk_gender, pipeline_gender, MAF, MAF_Probes, MAF_gmm_G, MAF_gmm_weight, size.
 #' @param pon_ref Data frame or data.table. Panel of normal reference, must include columns: Chromosome, Start, End, pon_bafs (comma-separated string of PoN BAF values).
 #' @param tmp_maf Data frame or data.table. Per-SNP MAF data, must include columns: Pos, maf.
 #' @param bafminproportion Minimum proportion of SNPs required for a BAF peak
@@ -1766,7 +1763,7 @@ RefineMAF <- function( tmp_seg, pon_ref, tmp_maf, out_dir, prefix,
     by.y = c("Chromosome","Start","End"),
     type = "any", nomatch = 0
   ) %>%
-    dplyr::group_by( Chromosome, Sample, Start, End, Num_Probes, Segment_Mean, gatk_SM_raw, gatk_count, gatk_baselinecov, gatk_gender,
+    dplyr::group_by( Chromosome, Sample, Start, End, Num_Probes, Segment_Mean, gatk_count, gatk_baselinecov, gatk_gender,
               pipeline_gender, cov_mad, cov_peak_count, MAF, MAF_Probes, MAF_gmm_G, MAF_gmm_weight, size ) %>%
     dplyr::summarise( pon_mafs = paste( pon_mafs, collapse = ","),
                       pon_bafs = paste( pon_bafs, collapse = ","))

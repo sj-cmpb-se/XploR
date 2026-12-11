@@ -1260,7 +1260,7 @@ RefineCalls<- function( df , max_L_mu, max_L_rho, gender){
                 "MAF", "MAF_correct", "expected_maf", "expected_cov","cov_mad","cov_peak_count", "MAF_Probes",
                 "MAF_gmm_G", "MAF_gmm_weight","balance_tag", "BreakpointSource", "FILTER",
                 "maf_ll", "MAF_likelihood", "mu", "rho",  "index",
-                "gatk_SM_raw", "gatk_count", "gatk_baselinecov",
+                "gatk_count", "gatk_baselinecov",
                 "gatk_gender", "pipeline_gender"
   )
   final_call <- df %>%
@@ -1322,7 +1322,7 @@ RefineCallsSecond <- function( df, results, final_mu, final_rho, gender, callcov
                 "MAF_gmm_G", "MAF_gmm_weight","balance_tag",
                 "BreakpointSource", "FILTER",
                 "maf_ll", "MAF_likelihood", "mu", "rho",
-                "index", "gatk_SM_raw", "gatk_count", "gatk_baselinecov",
+                "index", "gatk_count", "gatk_baselinecov",
                 "gatk_gender", "pipeline_gender"  )
   df <- df %>%
     dplyr::mutate( cov_diff = abs( CNF_correct - CN) )
