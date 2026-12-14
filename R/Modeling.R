@@ -371,7 +371,8 @@ ModelSource <- function( seg_df, modelminprobes  ) {
 #' }
 #'
 #' @export
-CalSegmentLikelihood <- function(C_i, B_i,  mu, rho, sigma_C, k, lambda, gamma, epsilon ) {
+CalSegmentLikelihood <- function(C_i, B_i,  mu, rho, sigma_C, k, lambda, gamma, epsilon,
+                                 cov_weight = 1, cov_zcap = 5 ) {
 
   #ccf range 0.1-1, so the CNF_tumor range is
   # Calculate C_tumor when ccf = 0.05
@@ -429,8 +430,16 @@ CalSegmentLikelihood <- function(C_i, B_i,  mu, rho, sigma_C, k, lambda, gamma, 
         maf_ll <- lgamma(alpha + beta) - lgamma(alpha) - lgamma(beta) +
           (alpha - 1) * log(max(B_i,epsilon,na.rm = T)) + (beta - 1) * log(max(1 - B_i, epsilon, na.rm = T))
 
+        # Coverage term: Gaussian around the clonal expected coverage of this (m, n)
+        exp_cov <- mu * 100 * ( (1 - rho) * 2 + rho * (m + n) ) / 2
+        cov_ll <- 0
+        if( is.finite(sigma_C) && sigma_C > 0 ){
+          z <- min( abs(C_i - exp_cov) / max(sigma_C, 2), cov_zcap )
+          cov_ll <- -0.5 * z^2
+        }
+
         # Introduce a weighted score that combines both the likelihood and the prior
-        combine_maf_ll <- maf_ll + gamma * log(prior)
+        combine_maf_ll <- maf_ll + gamma * log(prior) + cov_weight * cov_ll
         expected_maf = maf
       }else{
         expected_maf = NA
@@ -560,7 +569,7 @@ RunCallikelihood <- function( purity_sf, data, sigma_C, lambda = 1, gamma = 1, e
     tmp_result <- Callikelihood(mu = mu,
                                 rho = rho,
                                 data = data,
-                                sigma_C = var_sf,
+                                sigma_C = sigma_C,
                                 lambda = lambda,
                                 gamma = gamma,
                                 epsilon = epsilon

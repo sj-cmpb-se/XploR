@@ -70,8 +70,9 @@ RunModelLikelihood <- function(
 
   model_source <- ModelSource(seg_df = seg, modelminprobes = modelminprobes )
   print(paste0("Estimated model source is: ", model_source))
-  # 4. Estimate variance of diploid region
-  var_sf <- EstimateVariance(x = observeddata[which(abs(observeddata$MAF - 0.5) <= 0.05 ), "Segcov"])
+  # 4. Coverage noise (SD of segment coverage, diploid = 100) for the coverage term.
+  # The SD of all balanced segments is NOT used: it mixes 1:1, 2:2, ... and is far too wide.
+  var_sf <- 5
 
   # 5. Generate combinations
   sf_range <- round(seq(0.3, 3, length.out = 55), 3)
