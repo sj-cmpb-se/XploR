@@ -1031,12 +1031,13 @@ ClusterModels <- function( models_dis ){
   final_nondiploid_distance_cluster <- models_dis[1,"nondiploid_distance_cluster"] %>% as.numeric()
 
   if( final_diploid_distance_cluster !=1 || final_nondiploid_distance_cluster !=1){
+    ll_guard <- max(models_dis$total_log_likelihood, na.rm = TRUE) - 25
     models_dis <- models_dis %>%
       dplyr::rowwise() %>%
       dplyr::mutate( total_likelihood_cluster_update = ifelse( diploid_distance_cluster ==1 &
                                                           nondiploid_distance_cluster ==1 &
                                                           total_likelihood_cluster < 5 &
-                                                          total_log_likelihood > 0 ,
+                                                          total_log_likelihood > ll_guard ,
                                                         1,total_likelihood_cluster ))
     models_dis <- models_dis %>%
       dplyr::arrange( total_likelihood_cluster_update,
@@ -1133,17 +1134,22 @@ SelectFinalModel <- function( results, top_likelihood_rows, groupinfo, prefix, g
   # 3. Prioritize models with lowest distance
 
 
+  # Rank only models that score at least 90% of the segments scored by the best-covered model
+  scored_n <- models$segments_n + models$Likelihood_penalty_rows
+  models_rank <- models[scored_n >= 0.9 * max(scored_n), ]
+
   tier1_index <- 1
   fold <- 3
   while( tier1_index <= 50 && fold <= 15 ){
-    tier1_index <- FindTier1Models(values = models$total_log_likelihood, fold = fold)
+    tier1_index <- FindTier1Models(values = models_rank$total_log_likelihood, fold = fold)
     fold <- fold + 1
   }
   if(tier1_index <= 50){
     tier1_index <- 50
   }
+  tier1_index <- min(tier1_index, nrow(models_rank))
 
-  tier1 <- models[c(1:tier1_index),]
+  tier1 <- models_rank[c(1:tier1_index),]
   ## Refine Tier1 model calls by using RefineCalls and RefineCallsecond function
 
   tier1_calls <- RefineTier1Models(tier1 = tier1,
@@ -1160,13 +1166,14 @@ SelectFinalModel <- function( results, top_likelihood_rows, groupinfo, prefix, g
   refined_calls <- do.call(rbind, lapply(tier1_calls, function(x) x$calls))
   refined_models <- do.call(rbind, lapply(tier1_calls, function(x) x$model))
 
-  PlotModelDot( models = models , out_dir = out_dir ,prefix = prefix, tier1_index = tier1_index)
+  PlotModelDot( models = models_rank , out_dir = out_dir ,prefix = prefix, tier1_index = tier1_index)
 
   ## remove models with lowever purity determined by EstimateMinPurity function
   ## If left model size is smaller then 3 then choose 3 with highest possible purity
 
   refined_models$Tier1 <- "Tier1_Models"
   refined_models <- refined_models %>%
+    dplyr::filter( segments_n >= 0.9 * max(segments_n) ) %>%
     dplyr::filter( mu >= minsf )
 
   tier1_dis_fil <- refined_models %>%
