@@ -421,6 +421,10 @@ CalSegmentLikelihood <- function(C_i, B_i,  mu, rho, sigma_C, k, lambda, gamma, 
         if( ccf < 0.1 & m + n == 2 & n ==0){
           ccf <- 1
         }
+        # ccf up to 1.3 is kept as a candidate call (coverage noise), but a ccf > 1 is not physical:
+        # for a loss it gives a negative expected MAF and an invalid beta density (huge spurious
+        # log-likelihood that grows with mu). Use ccf capped at 1 for the expected MAF.
+        ccf <- min( max(ccf, 0), 1 )
         minor <- (1-rho) * 1 + rho*( ccf*n + (1-ccf)*1)
         total <- (1-rho) * 2 + rho*( ccf*(m+n) + (1-ccf) * 2)
         #maf <- (1 - rho) * 0.5 + rho * ( ccf*( n / (m + n) ) + (1-ccf) * 0.5 )
@@ -1031,7 +1035,7 @@ ClusterModels <- function( models_dis ){
   final_nondiploid_distance_cluster <- models_dis[1,"nondiploid_distance_cluster"] %>% as.numeric()
 
   if( final_diploid_distance_cluster !=1 || final_nondiploid_distance_cluster !=1){
-    ll_guard <- max(models_dis$total_log_likelihood, na.rm = TRUE) - 25
+    ll_guard <- max(models_dis$total_log_likelihood, na.rm = TRUE) - 10
     models_dis <- models_dis %>%
       dplyr::rowwise() %>%
       dplyr::mutate( total_likelihood_cluster_update = ifelse( diploid_distance_cluster ==1 &
