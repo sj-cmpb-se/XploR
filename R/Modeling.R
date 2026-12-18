@@ -371,7 +371,8 @@ ModelSource <- function( seg_df, modelminprobes  ) {
 #' }
 #'
 #' @export
-CalSegmentLikelihood <- function(C_i, B_i,  mu, rho, sigma_C, k, lambda, gamma, epsilon ) {
+CalSegmentLikelihood <- function(C_i, B_i,  mu, rho, sigma_C, k, lambda, gamma, epsilon,
+                                 cov_weight = 1, cov_zcap = 5 ) {
 
   #ccf range 0.1-1, so the CNF_tumor range is
   # Calculate C_tumor when ccf = 0.05
@@ -420,6 +421,10 @@ CalSegmentLikelihood <- function(C_i, B_i,  mu, rho, sigma_C, k, lambda, gamma, 
         if( ccf < 0.1 & m + n == 2 & n ==0){
           ccf <- 1
         }
+        # ccf up to 1.3 is kept as a candidate call (coverage noise), but a ccf > 1 is not physical:
+        # for a loss it gives a negative expected MAF and an invalid beta density (huge spurious
+        # log-likelihood that grows with mu). Use ccf capped at 1 for the expected MAF.
+        ccf <- min( max(ccf, 0), 1 )
         minor <- (1-rho) * 1 + rho*( ccf*n + (1-ccf)*1)
         total <- (1-rho) * 2 + rho*( ccf*(m+n) + (1-ccf) * 2)
         #maf <- (1 - rho) * 0.5 + rho * ( ccf*( n / (m + n) ) + (1-ccf) * 0.5 )
@@ -429,8 +434,16 @@ CalSegmentLikelihood <- function(C_i, B_i,  mu, rho, sigma_C, k, lambda, gamma, 
         maf_ll <- lgamma(alpha + beta) - lgamma(alpha) - lgamma(beta) +
           (alpha - 1) * log(max(B_i,epsilon,na.rm = T)) + (beta - 1) * log(max(1 - B_i, epsilon, na.rm = T))
 
+        # Coverage term: Gaussian around the clonal expected coverage of this (m, n)
+        exp_cov <- mu * 100 * ( (1 - rho) * 2 + rho * (m + n) ) / 2
+        cov_ll <- 0
+        if( is.finite(sigma_C) && sigma_C > 0 ){
+          z <- min( abs(C_i - exp_cov) / max(sigma_C, 2), cov_zcap )
+          cov_ll <- -0.5 * z^2
+        }
+
         # Introduce a weighted score that combines both the likelihood and the prior
-        combine_maf_ll <- maf_ll + gamma * log(prior)
+        combine_maf_ll <- maf_ll + gamma * log(prior) + cov_weight * cov_ll
         expected_maf = maf
       }else{
         expected_maf = NA
@@ -560,7 +573,7 @@ RunCallikelihood <- function( purity_sf, data, sigma_C, lambda = 1, gamma = 1, e
     tmp_result <- Callikelihood(mu = mu,
                                 rho = rho,
                                 data = data,
-                                sigma_C = var_sf,
+                                sigma_C = sigma_C,
                                 lambda = lambda,
                                 gamma = gamma,
                                 epsilon = epsilon
@@ -1022,12 +1035,13 @@ ClusterModels <- function( models_dis ){
   final_nondiploid_distance_cluster <- models_dis[1,"nondiploid_distance_cluster"] %>% as.numeric()
 
   if( final_diploid_distance_cluster !=1 || final_nondiploid_distance_cluster !=1){
+    ll_guard <- max(models_dis$total_log_likelihood, na.rm = TRUE) - 10
     models_dis <- models_dis %>%
       dplyr::rowwise() %>%
       dplyr::mutate( total_likelihood_cluster_update = ifelse( diploid_distance_cluster ==1 &
                                                           nondiploid_distance_cluster ==1 &
                                                           total_likelihood_cluster < 5 &
-                                                          total_log_likelihood > 0 ,
+                                                          total_log_likelihood > ll_guard ,
                                                         1,total_likelihood_cluster ))
     models_dis <- models_dis %>%
       dplyr::arrange( total_likelihood_cluster_update,
@@ -1124,17 +1138,22 @@ SelectFinalModel <- function( results, top_likelihood_rows, groupinfo, prefix, g
   # 3. Prioritize models with lowest distance
 
 
+  # Rank only models that score at least 90% of the segments scored by the best-covered model
+  scored_n <- models$segments_n + models$Likelihood_penalty_rows
+  models_rank <- models[scored_n >= 0.9 * max(scored_n), ]
+
   tier1_index <- 1
   fold <- 3
   while( tier1_index <= 50 && fold <= 15 ){
-    tier1_index <- FindTier1Models(values = models$total_log_likelihood, fold = fold)
+    tier1_index <- FindTier1Models(values = models_rank$total_log_likelihood, fold = fold)
     fold <- fold + 1
   }
   if(tier1_index <= 50){
     tier1_index <- 50
   }
+  tier1_index <- min(tier1_index, nrow(models_rank))
 
-  tier1 <- models[c(1:tier1_index),]
+  tier1 <- models_rank[c(1:tier1_index),]
   ## Refine Tier1 model calls by using RefineCalls and RefineCallsecond function
 
   tier1_calls <- RefineTier1Models(tier1 = tier1,
@@ -1151,13 +1170,14 @@ SelectFinalModel <- function( results, top_likelihood_rows, groupinfo, prefix, g
   refined_calls <- do.call(rbind, lapply(tier1_calls, function(x) x$calls))
   refined_models <- do.call(rbind, lapply(tier1_calls, function(x) x$model))
 
-  PlotModelDot( models = models , out_dir = out_dir ,prefix = prefix, tier1_index = tier1_index)
+  PlotModelDot( models = models_rank , out_dir = out_dir ,prefix = prefix, tier1_index = tier1_index)
 
   ## remove models with lowever purity determined by EstimateMinPurity function
   ## If left model size is smaller then 3 then choose 3 with highest possible purity
 
   refined_models$Tier1 <- "Tier1_Models"
   refined_models <- refined_models %>%
+    dplyr::filter( segments_n >= 0.9 * max(segments_n) ) %>%
     dplyr::filter( mu >= minsf )
 
   tier1_dis_fil <- refined_models %>%
@@ -1260,7 +1280,7 @@ RefineCalls<- function( df , max_L_mu, max_L_rho, gender){
                 "MAF", "MAF_correct", "expected_maf", "expected_cov","cov_mad","cov_peak_count", "MAF_Probes",
                 "MAF_gmm_G", "MAF_gmm_weight","balance_tag", "BreakpointSource", "FILTER",
                 "maf_ll", "MAF_likelihood", "mu", "rho",  "index",
-                "gatk_SM_raw", "gatk_count", "gatk_baselinecov",
+                "gatk_count", "gatk_baselinecov",
                 "gatk_gender", "pipeline_gender"
   )
   final_call <- df %>%
@@ -1322,7 +1342,7 @@ RefineCallsSecond <- function( df, results, final_mu, final_rho, gender, callcov
                 "MAF_gmm_G", "MAF_gmm_weight","balance_tag",
                 "BreakpointSource", "FILTER",
                 "maf_ll", "MAF_likelihood", "mu", "rho",
-                "index", "gatk_SM_raw", "gatk_count", "gatk_baselinecov",
+                "index", "gatk_count", "gatk_baselinecov",
                 "gatk_gender", "pipeline_gender"  )
   df <- df %>%
     dplyr::mutate( cov_diff = abs( CNF_correct - CN) )

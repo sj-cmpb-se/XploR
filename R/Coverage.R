@@ -1,318 +1,323 @@
-#' Calculate Median Coverage for a Genomic Region
-#'
-#' @param chrom Chromosome name (character)
-#' @param start Start position (numeric)
-#' @param end End position (numeric)
-#' @param cov Data frame recording coverage with columns CONTIG, START, END, COUNT
-#'
-#' @return Median coverage (numeric)
-#' @importFrom dplyr filter
-#' @noRd
-CalMedian <- function( chrom, start, end, cov){
+# XploR / R/Coverage.R
+# Sex-chromosome QC (chrX only; WES has too little chrY) uses raw GATK CollectReadCounts intervals.
+# Runcheckgender writes a QC table; it does not assign or return sex.
+# GATK PoN gender is the provided gender, or male when input is unknown.
 
-  tmp <- cov %>%
-    dplyr::filter( CONTIG == chrom & START >= start & END <= end )
-  return(median(tmp$COUNT,na.rm = T))
+#' Normalize chromosome names to 1..22, X, Y (strip 'chr', upper case)
+#' @noRd
+NormChr <- function(x) {
+  x <- toupper(sub('^CHR', '', trimws(as.character(x)), ignore.case = TRUE))
+  x
 }
 
-#' Calculate Coverage Variability (MAD) for a Genomic Segment
-#'
-#' Computes a library-size–invariant measure of coverage variability within a
-#' genomic segment using the median absolute deviation (MAD) of
-#' segment mean.
-#'
-#' @param chrom Chromosome name corresponding to \code{cov$CONTIG}.
-#' @param start Segment start position (1-based, inclusive).
-#' @param end Segment end position (1-based, inclusive).
-#' @param cr Data frame or tibble of denoised per-bin copy ratio with columns
-#'   \code{CONTIG}, \code{START}, \code{END}, and \code{LOG2_COPY_RATIO}.
-#' @param covminvalleydrop minimum valley drop in the finding peaks
-#' @param covminproportion minimum proportion of peak in the finding peaks
-#' @param covminpeakdiff minimum peak difference in the finding peaks
-#'
-#'
-#' @return A single numeric value giving the robust MAD of normalized coverage
-#'   within the specified genomic segment. Returns \code{NA} if no bins fall
-#'   within the region.
-#'
-#' @details
-#' Calculates MAD and peak counts that pass all cutoffs
-#' @importFrom dplyr filter
-#'
-#' @examples
-#' cr <- data.frame(
-#'   CONTIG = c("chr1", "chr1", "chr1"),
-#'   START  = c(1, 1001, 2001),
-#'   END    = c(1000, 2000, 3000),
-#'   LOG2_COPY_RATIO  = c(1, 1.05, 0)
-#' )
-#'
-#' CalMAD("chr1", 1, 3000, cr)
-#'
+#' Read a GATK CollectReadCounts TSV (not HDF5).
 #' @noRd
-CalMAD <- function( chrom, start, end, cr, covminvalleydrop, covminproportion, covminpeakdiff  ){
-
-  # Robust MAD scaled to SD
-  calmad <- function(x){
-
-    mad(x, center = median(x, na.rm = TRUE), na.rm = TRUE, constant = 1)
+ReadGatkCounts <- function(cov) {
+  if (is.data.frame(cov)) return(as.data.frame(cov))
+  if (!is.character(cov) || length(cov) != 1L || !file.exists(cov)) {
+    stop('cov must be a GATK read-count data frame or an existing TSV path.')
   }
+  if (grepl('\\.(hdf5|h5)$', cov, ignore.case = TRUE)) {
+    stop('HDF5 input is not supported here: export CollectReadCounts as TSV.')
+  }
+  con <- if (grepl('\\.gz$', cov, ignore.case = TRUE)) gzfile(cov, 'rt') else file(cov, 'rt')
+  on.exit(close(con), add = TRUE)
+  lines <- readLines(con, warn = FALSE)
+  lines <- lines[!grepl('^\\s*@', lines) & nzchar(trimws(lines))]
+  if (!length(lines)) stop('No tabular count data in file: ', cov)
+  data.table::fread(text = paste(lines, collapse = '\n'), data.table = FALSE)
+}
 
-  tmp <- cr %>%
-    dplyr::filter( CONTIG == chrom & START >= start & END <= end ) %>%
-    dplyr::filter( is.finite(LOG2_COPY_RATIO) )
-  variance <- calmad(x = tmp$LOG2_COPY_RATIO)
-  cov_distribution <- find_peaks(tmp$LOG2_COPY_RATIO, min_valley_drop = covminvalleydrop )
-  cov_distribution <- cov_distribution %>% dplyr::filter( proportion >= covminproportion ) %>% dplyr::arrange( - proportion)
-  peak_count <- nrow(cov_distribution)
-  if(peak_count > 1){
-    cov_diff <- abs(cov_distribution$peak_mean[1] - cov_distribution$peak_mean[2])
-    if( cov_diff <= covminpeakdiff ){
-      peak_count <- peak_count - 1
+#' Relative X coverage from raw GATK read counts.
+#'
+#' Computes median(count / interval length) for autosomes and chrX, and returns
+#' X_to_auto. chrY is not used (too few WES bins). Does not assign gender.
+#' By default (par_bed = NULL) X intervals inside or near the
+#' pseudoautosomal regions of GRCh37/GRCh38 are removed. A
+#' par_bed (CONTIG, START, END) can be supplied for exact, build-specific PARs.
+#' Heuristic interpretation of ratios should be calibrated for each WES assay.
+#' @noRd
+CountGenderQC <- function(cov, par_bed = NULL,
+                          min_autosome_bins = 100L, min_x_bins = 10L
+                          ) {
+  counts <- ReadGatkCounts(cov)
+  need <- c('CONTIG', 'START', 'END', 'COUNT')
+  if (!all(need %in% names(counts))) {
+    stop('GATK count file needs: ', paste(need, collapse = ', '))
+  }
+  counts$chrom <- NormChr(counts$CONTIG)
+  counts$START <- suppressWarnings(as.numeric(counts$START))
+  counts$END   <- suppressWarnings(as.numeric(counts$END))
+  counts$COUNT <- suppressWarnings(as.numeric(counts$COUNT))
+  counts <- counts[
+    counts$chrom %in% c(as.character(1:22), 'X') &
+      is.finite(counts$START) & is.finite(counts$END) &
+      is.finite(counts$COUNT) & counts$COUNT >= 0 &
+      counts$END >= counts$START, , drop = FALSE
+  ]
+
+  if (is.null(par_bed)) {
+    # Default: keep only X windows outside the PARs for BOTH GRCh37 and
+    # GRCh38 (slightly conservative: some true non-PAR bins are also dropped).
+    keep <- counts$chrom %in% as.character(1:22) |
+      (counts$chrom == 'X' & counts$START >= 2781480 & counts$END <= 154931043)
+    counts <- counts[keep, , drop = FALSE]
+  } else {
+    if (!all(c('CONTIG', 'START', 'END') %in% names(par_bed))) {
+      stop('par_bed must contain CONTIG, START and END.')
+    }
+    par_bed$chrom <- NormChr(par_bed$CONTIG)
+    # Remove any count interval overlapping the PAR, without assuming a build.
+    for (i in seq_len(nrow(par_bed))) {
+      if (par_bed$chrom[i] != 'X') next
+      counts <- counts[!(counts$chrom == par_bed$chrom[i] &
+                           counts$START <= par_bed$END[i] &
+                           counts$END >= par_bed$START[i]), , drop = FALSE]
     }
   }
-  re <- list( cov_mad = variance, cov_peak_count = peak_count)
-  return( re )
 
+  counts$rate <- counts$COUNT / (counts$END - counts$START + 1)
+  ac <- counts$chrom %in% as.character(1:22)
+  xc <- counts$chrom == 'X'
+  med <- function(mask, minimum) {
+    x <- counts$rate[mask & is.finite(counts$rate)]
+    if (length(x) < minimum) return(NA_real_)
+    stats::median(x)
+  }
+  auto <- med(ac, min_autosome_bins)
+  xcov <- med(xc, min_x_bins)
+  if (!is.finite(auto) || auto <= 0) {
+    stop('Insufficient positive autosomal read-count coverage for X QC.')
+  }
+  data.frame(
+    X_to_auto = if (is.finite(xcov)) xcov / auto else NA_real_,
+    stringsAsFactors = FALSE
+  )
 }
 
-
-
-
-#' Calculate Baseline Coverage
-#'
-#' @param chrom Chromosome
-#' @param cr Segment mean
-#' @param count Coverage count
-#' @return Baseline coverage (numeric)
+#' Validate the original gender and derive the GATK PoN gender.
 #' @noRd
-CalbaselineCov <- function( chrom, cr, count ){
-  baseline <- count/(2^cr)
-  return(baseline)
-
+NormalizeOriginalGender <- function(gender) {
+  gender <- tolower(trimws(as.character(gender)))
+  if (length(gender) != 1L || is.na(gender) ||
+      !gender %in% c('male', 'female', 'unknown')) {
+    stop("gender must be 'male', 'female', or 'unknown'.")
+  }
+  gender
 }
 
-#' Fix Segment Mean Based on Gender Discrepancy
-#'
-#' @param sm Segment mean
-#' @param gatkgender Gender from GATK
-#' @param pipeline_gender Gender from clinical info
-#' @return Adjusted segment mean
+#' Return the gender used to select the GATK PoN (not an inferred sex).
 #' @noRd
-FixsegmentMean<- function( sm, gatkgender, pipeline_gender ){
-  if(gatkgender == "male" && pipeline_gender == "female"){
-    sm <- sm-1
-  }else if(gatkgender == "female" && pipeline_gender == "male" ) { sm <- sm + 1 }
-  return(sm)
+GatkGender <- function(original_gender) {
+  if (original_gender == 'unknown') 'male' else original_gender
 }
 
+#' Write a descriptive assessment, not an automatic gender assignment.
+#'
+#' The X/autosome ratio is a rough copy-dosage indicator (about 0.5 for one X,
+#' about 1 for two X) and can be distorted by X CNVs or loss (e.g. 45,X or
+#' tumor X loss), ploidy, PAR, or WES capture bias. chrY is not used.
+#' @noRd
+GenderQCMessage <- function(original_gender, xr,
+                            x_male_max = 0.70, x_female_min = 0.80
+                            ) {
+  review <- 'Check the ratios and gender information.'
+  if (!is.finite(xr)) {
+    return(paste('Insufficient chrX coverage for interpretation.', review))
+  }
+  x_low <- xr <= x_male_max
+  x_high <- xr >= x_female_min
 
-#' Run automatic gender detection
+  if (x_low ) {
+    pattern <- 'X-low (male-like)'
+  } else if (x_high ) {
+    pattern <- 'X-normal (female-like)'
+  } else {
+    return(paste('Ambiguous chrX coverage ratio.', review))
+  }
+
+  if (original_gender == 'unknown') {
+    return(paste('Original gender is unknown; ratios show',
+                 paste0(pattern, ' coverage.'), review))
+  }
+  expected <- if (original_gender == 'male') 'X-low (male-like)' else 'X-normal (female-like)'
+  if (identical(pattern, expected)) {
+    paste('Ratios are consistent with the provided', original_gender, 'gender.')
+  } else {
+    paste('Ratios show', pattern, 'coverage but provided gender is',
+          paste0(original_gender, '.'), review)
+  }
+}
+
+#' Four-field, sample-level gender QC record from the count file.
+#' @noRd
+BuildGenderQC <- function(cov, gender, par_bed = NULL,
+                          x_male_max = 0.70, x_female_min = 0.80,
+                         ...) {
+  original <- NormalizeOriginalGender(gender)
+  ratios <- CountGenderQC(cov, par_bed = par_bed, ...)
+  data.frame(
+    original_gender = original,
+    gatk_gender = GatkGender(original),
+    X_to_auto = ratios$X_to_auto,
+    gender_qc = GenderQCMessage(original, ratios$X_to_auto,
+                                x_male_max, x_female_min),
+    stringsAsFactors = FALSE
+  )
+}
+
+#' Calculate median raw read counts in a segment.
+#' cov$CONTIG must already be normalized with NormChr() (done once by the
+#' caller, not per segment, to avoid repeated string processing).
+#' @noRd
+CalMedian <- function(chrom, start, end, cov) {
+  idx <- cov$CONTIG == NormChr(chrom) &
+    cov$START >= start & cov$END <= end & is.finite(cov$COUNT)
+  x <- cov$COUNT[idx]
+  if (!length(x)) return(NA_real_)
+  stats::median(x)
+}
+
+#' Calculate segment coverage variability from denoised CR.
+#' cr$CONTIG must already be normalized with NormChr() (see CovQC).
+#' @noRd
+CalMAD <- function(chrom, start, end, cr,
+                   covminvalleydrop, covminproportion, covminpeakdiff) {
+  idx <- cr$CONTIG == NormChr(chrom) &
+    cr$START >= start & cr$END <= end & is.finite(cr$LOG2_COPY_RATIO)
+  x <- as.numeric(cr$LOG2_COPY_RATIO[idx])
+  if (!length(x)) return(list(cov_mad = NA_real_, cov_peak_count = 0L))
+  v <- stats::mad(x, center = stats::median(x), constant = 1)
+  if (length(x) < 2L) return(list(cov_mad = v, cov_peak_count = 1L))
+  peaks <- tryCatch(find_peaks(x, min_valley_drop = covminvalleydrop),
+                    error = function(e) NULL)
+  if (is.null(peaks) || !nrow(peaks)) {
+    return(list(cov_mad = v, cov_peak_count = 0L))
+  }
+  peaks <- peaks[is.finite(peaks$proportion) &
+                   peaks$proportion >= covminproportion, , drop = FALSE]
+  if (nrow(peaks)) peaks <- peaks[order(-peaks$proportion), , drop = FALSE]
+  n <- nrow(peaks)
+  if (n > 1L && abs(peaks$peak_mean[1] - peaks$peak_mean[2]) <= covminpeakdiff) {
+    n <- n - 1L
+  }
+  list(cov_mad = v, cov_peak_count = as.integer(n))
+}
+
+#' Calculate per-segment estimated baseline count (retained for XploR downstream).
+#' IMPORTANT: never use this PoN-dependent quantity to infer sex.
+#' @noRd
+CalbaselineCov <- function(chrom, cr, count) {
+  count / (2^cr)
+}
+
+#' Segment QC only: preserve original GATK Segment_Mean.
+#' Returns original 8 segment fields plus cov_mad and cov_peak_count.
+#' @noRd
+CovQC <- function(seg, cr, covminvalleydrop = 0.1,
+                  covminproportion = 0.2, covminpeakdiff = 0.5) {
+  if (!'size' %in% names(seg)) seg$size <- seg$End - seg$Start
+  cols <- c('Sample', 'Chromosome', 'Start', 'End', 'Num_Probes',
+            'Call', 'Segment_Mean', 'size')
+  if (!all(cols %in% names(seg))) stop('Segment data missing required columns.')
+  seg <- as.data.frame(seg)         # seg may be a data.table
+  out <- seg[, cols, drop = FALSE]
+  cr <- as.data.frame(cr)           # copy: never modify the caller's table
+  cr$CONTIG <- NormChr(cr$CONTIG)
+  qc <- lapply(seq_len(nrow(out)), function(i) {
+    CalMAD(out$Chromosome[i], out$Start[i], out$End[i], cr,
+           covminvalleydrop, covminproportion, covminpeakdiff)
+  })
+  out$cov_mad <- vapply(qc, `[[`, numeric(1), 'cov_mad')
+  out$cov_peak_count <- vapply(qc, `[[`, integer(1), 'cov_peak_count')
+  out
+}
+
+#' Add per-segment counts and gender fields used by XploR.
 #'
-#' Detects sample gender based on coverage and segmentation data, and returns the predicted gender.
-#' If gender information is missing or set to "unknown", the function will infer gender automatically.
+#' No sex inference happens here (that is only Runcheckgender's QC table).
+#' gatk_gender is the PoN gender (male when the input is unknown) and drives
+#' @noRd
+CheckGender <- function(cov, seg, gender) {
+  original <- NormalizeOriginalGender(gender)
+  selected <- GatkGender(original)
+  counts <- ReadGatkCounts(cov)
+  counts$CONTIG <- NormChr(counts$CONTIG)
+
+  n <- nrow(seg)
+  count <- vapply(seq_len(n), function(i) {
+    CalMedian(seg$Chromosome[i], seg$Start[i], seg$End[i], counts)
+  }, numeric(1))
+  fields <- data.frame(
+    Count = count,
+    Baseline_cov = CalbaselineCov(seg$Chromosome, seg$Segment_Mean, count),
+    gatk_gender = rep(selected, n),
+    pipeline_gender = rep(original, n),
+    stringsAsFactors = FALSE
+  )
+  fields
+}
+
+#' Write count-based sex chromosome QC after CollectReadCounts.
 #'
-#' @param cov Data frame. Coverage data.
-#' @param cr Data frame. CR data.
-#' @param seg Character. Path to segmentation data file.
-#' @param gender Character. Provided gender information; use "unknown" to trigger automatic detection.
-#' @param covminvalleydrop minimum valley drop in the finding peaks, default is 0.1
-#' @param covminproportion minimum proportion of peak in the finding peaks, default is 0.2
-#' @param covminpeakdiff minimum peak difference in the finding peaks, default is 0.5
+#' The output contains only: original_gender, gatk_gender, X_to_auto and a
+#' descriptive gender_qc message. If original_gender is unknown, gatk_gender
+#' is always male, regardless of the X ratio. chrY is not used.
+#' The function creates no gender assignment file and returns NULL invisibly.
 #'
-#' @return Character. Predicted gender ("male" or "female").
-#'
-#' @importFrom dplyr filter mutate
-#' @importFrom data.table fread
+#' @param cov Path to the GATK CollectReadCounts TSV (or a count data frame).
+#' @param gender Character, "male", "female" or "unknown".
+#' @param out_dir Output directory.
+#' @param prefix Output file prefix; writes \code{<prefix>_gender.txt}.
+#' @param par_bed Optional data frame with CONTIG, START, END of the PARs.
+#'   If NULL, conservative non-PAR windows valid for GRCh37 and GRCh38 are used.
+#' @param ... Passed to the X coverage calculation (\code{min_autosome_bins},
+#'   \code{min_x_bins}); also \code{x_male_max} / \code{x_female_min} cutoffs.
+#' @return NULL, invisibly.
 #' @export
-Runcheckgender <- function( cov, cr, seg, gender, out_dir, prefix,
-                            covminvalleydrop = 0.1,
-                            covminproportion = 0.2,
-                            covminpeakdiff = 0.5){
-
-  seg_df <- data.table::fread(seg) %>%
-    dplyr::mutate(size = End - Start)
-
-  # Step 1: Gender check
-  gender = tolower(gender)
-  # Read coverage file
-  lines <- readLines(cov)
-  filtered_lines <- grep("^\\s*@", lines, invert = TRUE, value = TRUE)
-  cov_df <- data.table::fread(text = filtered_lines)
-
-  cr_lines <- readLines(cr)
-  cr_filtered_lines <- grep("^\\s*@", cr_lines, invert = TRUE, value = TRUE)
-  cr_df <- data.table::fread(text = cr_filtered_lines)
-  seg_df <- CheckGender(cov = cov_df, seg = seg_df, gender = gender, cr = cr_df,
-                        covminvalleydrop = covminvalleydrop,
-                        covminproportion = covminproportion,
-                        covminpeakdiff = covminpeakdiff)
-  gender <- as.character(seg_df$pipeline_gender[1])
-  outFile <- file.path(out_dir, paste0(prefix, "_gender.txt"))
-  write.table(gender,file=outFile,quote = F,row.names = F)
-  return(gender)
+Runcheckgender <- function(cov, gender = 'unknown',
+                           out_dir = '.', prefix = 'sample',
+                           par_bed = NULL, ...) {
+  qc <- BuildGenderQC(cov, gender, par_bed = par_bed, ...)
+  dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+  outfile <- file.path(out_dir, paste0(prefix, '_gender.txt'))
+  data.table::fwrite(qc, outfile, sep = '\t')
+  message('Gender QC written to: ', outfile)
+  invisible(NULL)
 }
 
-
-
-#' Check and Adjust Gender in GATK Segmentation Data
-#'
-#' @param cov Count data frame
-#' @param cr Coverage CR data frame
-#' @param seg Segmentation data frame
-#' @param gender Gender from clinical information (character, "male", "female" or "unknown")
-#' @param covminvalleydrop minimum valley drop in the finding peaks
-#' @param covminproportion minimum proportion of peak in the finding peaks
-#' @param covminpeakdiff minimum peak difference in the finding peaks
-#'
-#' @return Modified segmentation seg data frame with gender information
-#' @importFrom dplyr filter rowwise mutate
-#' @importFrom stats median
+#' Check whether adjacent CNV segments have comparable Segment_Mean.
 #' @noRd
-CheckGender <- function( cov, cr, seg, gender, covminvalleydrop, covminproportion, covminpeakdiff ){
-  ## check what is the baseline cov is used in autosome and x and Y separately.
-
-  seg <- seg %>%
-    dplyr::rowwise() %>%
-    dplyr::mutate( Count = CalMedian( chrom = Chromosome, start = Start, end = End, cov = cov )) %>%
-    #filter( Num_Probes >= 500 | Chromosome %in% c("X","Y")) %>%
-    dplyr::rowwise() %>%
-    dplyr::mutate( Baseline_cov = CalbaselineCov( chrom = Chromosome, cr = Segment_Mean, count = Count )) %>%
-    dplyr::mutate( MAD = list(CalMAD( chrom = Chromosome, start = Start, end = End, cr=cr ,
-                                 covminvalleydrop = covminvalleydrop,
-                                 covminproportion = covminproportion,
-                                 covminpeakdiff = covminpeakdiff)) ) %>%
-    tidyr::unnest_wider(col = MAD)
-
-  autobasecov <- seg %>%
-    dplyr::filter( ! Chromosome %in% c("X","Y") ) %>%
-    dplyr::filter( Num_Probes >= 500 )
- # autobasecov <- median(autobasecov$Baseline_cov)
-  autobasecov <- sum(autobasecov$Baseline_cov * autobasecov$Num_Probes) /sum( autobasecov$Num_Probes)
-  xbasecov <- seg %>% dplyr::filter( Chromosome == "X" )
-  xbasecov <- sum(xbasecov$Baseline_cov * xbasecov$Num_Probes) /sum( xbasecov$Num_Probes)
-   ybasecov <- seg %>% dplyr::filter( Chromosome == "Y" )
-
-  if( nrow(ybasecov) > 0){
-    ybasecov <- (ybasecov$Baseline_cov * ybasecov$Num_Probes) /sum( ybasecov$Num_Probes)
-    print( paste0("The Y baseline cov/autosome is: ", ybasecov/autobasecov))
-
-    print( paste0("Y chromosome baseline cov is: ", ybasecov))
-  }
-
-  print( paste0("The autosome baseline cov is: ", autobasecov))
-  print( paste0("X chromosome baseline cov is: ", xbasecov))
-
-  print( paste0("The X baseline cov/autosome is: ", xbasecov/autobasecov))
-  if( xbasecov <= autobasecov/1.5 ){
-    gatkgender <- "male"
-  }else{gatkgender <- "female"}
-
-  seg$gatk_gender <- gatkgender
-  seg$Segment_Mean_raw <- seg$Segment_Mean
-
-  if( gender == "unknown"){
-    message("Automatic gender assginded as : ", gatkgender)
-    seg$pipeline_gender <- gatkgender
-  }else if (gender != "unknown" && gatkgender == gender){
-    message("GATK gender is correct!")
-    seg$pipeline_gender <- gender
-  }else if (gender != "unknown" && gatkgender != gender ){
-    message("GATK gender is wrong, fixing the X chromosome from the seg file.")
-    seg$pipeline_gender <- gender
-    seg <- seg %>%
-      dplyr::rowwise() %>%
-      dplyr::mutate(Segment_Mean = ifelse( gatk_gender != gender & Chromosome == "X",
-                                    FixsegmentMean( sm = Segment_Mean,
-                                                    gatkgender = gatk_gender,
-                                                    pipeline_gender = gender ), Segment_Mean ))
-
-  }
-  return(seg)
+MergeSegCheck <- function(cur_row, next_row, mergecov) {
+  isTRUE(abs(as.numeric(cur_row$Segment_Mean) -
+               as.numeric(next_row$Segment_Mean)) <= mergecov &&
+           as.character(cur_row$Call) == as.character(next_row$Call))
 }
 
-
-
-
-#' Check Whether Two Segments Should Be Merged (Copy Number)
-#'
-#' Determines whether two adjacent copy number segments should be merged based on the difference in their segment means
-#' and whether their calls are identical.
-#'
-#' @param cur_row A data frame row (list or tibble row) representing the current segment. Must have \code{Segment_Mean} and \code{Call}.
-#' @param next_row A data frame row (list or tibble row) representing the next segment. Must have \code{Segment_Mean} and \code{Call}.
-#' @param mergecov Numeric threshold for segment mean difference
-#'
-#' @return Logical value: \code{TRUE} if the two segments should be merged, \code{FALSE} otherwise.
-#'
-#' @noRd
-MergeSegCheck <- function(cur_row,next_row, mergecov){
-  # check merge conditions
-  # ai segment diff <= mergeai
-
-  if(abs( as.numeric(cur_row$Segment_Mean) - as.numeric(next_row$Segment_Mean)) <= mergecov &
-     cur_row$Call == next_row$Call ){
-    re <- TRUE
-  }else{ re <- FALSE}
-  return(re)
-}
-
-
-#' Merge Adjacent Copy Number Segments Based on Similarity Criteria
-#'
-#' Iteratively merges adjacent rows in a data frame of copy number segments if they meet criteria defined by \code{MergeSegCheck}.
-#' For merged segments, the segment with the greater number of probes provides the call, segment mean, count, and baseline coverage.
-#'
-#' @param df A data frame or tibble of copy number segments, with columns such as Sample, Chromosome, Start, End, Num_Probes, Call, Segment_Mean, etc.
-#' @param mergecov Numeric threshold for merging of segment mean value.
-#'
-#' @return A data frame or tibble with merged segments and updated segment information.
-#'
-#' @details
-#' This function uses \code{\link{MergeSegCheck}} to determine if two adjacent segments should be merged.
-#'
-#' @importFrom dplyr arrange
+#' Merge adjacent segments; no Segment_Mean_raw column is created.
 #' @noRd
 MergeSegRow <- function(df, mergecov) {
-
-  if(nrow(df) > 1 ){
-    i <- 1
-    while ( i < ( nrow(df) ) ) {
-
-      cur_row <- df[i,]
-      next_row <- df[ i+1,]
-
-      if (  MergeSegCheck(cur_row = cur_row, next_row = next_row, mergecov) ) {
-        new_df <- data.frame(
-          Sample = cur_row$Sample,
-          Chromosome = cur_row$Chromosome,
-          Start = cur_row$Start,
-          End = next_row$End,
-          Num_Probes = cur_row$Num_Probes + next_row$Num_Probes,
-          Call = ifelse( cur_row$Num_Probes > next_row$Num_Probes, cur_row$Call, next_row$Call),
-          Segment_Mean = ifelse( cur_row$Num_Probes > next_row$Num_Probes,
-                                 cur_row$Segment_Mean,  next_row$Segment_Mean),
-          size = next_row$End - cur_row$Start,
-          Count = ifelse( cur_row$Num_Probes > next_row$Num_Probes, cur_row$Count, next_row$Count),
-          Baseline_cov = ifelse( cur_row$Num_Probes > next_row$Num_Probes, cur_row$Baseline_cov, next_row$Baseline_cov),
-          cov_mad = ifelse( cur_row$Num_Probes > next_row$Num_Probes, cur_row$cov_mad, next_row$cov_mad),
-          cov_peak_count = ifelse( cur_row$Num_Probes > next_row$Num_Probes, cur_row$cov_peak_count, next_row$cov_peak_count ),
-          gatk_gender = cur_row$gatk_gender,
-          pipeline_gender = cur_row$pipeline_gender,
-          Segment_Mean_raw = ifelse( cur_row$Num_Probes > next_row$Num_Probes, cur_row$Segment_Mean_raw, next_row$Segment_Mean_raw)
-        )
-        df <- rbind(new_df, df[-c(i,i+1),])
-        df <- df %>% dplyr::arrange(by=Chromosome,Start,na.last = T)
-        i <- 1
-      }else{i <- i+1}
+  if (nrow(df) <= 1L) return(df)
+  i <- 1L
+  while (i < nrow(df)) {
+    a <- df[i, , drop = FALSE]
+    b <- df[i + 1L, , drop = FALSE]
+    if (!MergeSegCheck(a, b, mergecov)) {
+      i <- i + 1L
+      next
     }
+    use_a <- isTRUE(a$Num_Probes > b$Num_Probes)   # ties go to the next segment
+    new <- if (use_a) a else b
+    new$Start <- a$Start
+    new$End <- b$End
+    new$size <- new$End - new$Start
+    new$Num_Probes <- a$Num_Probes + b$Num_Probes
+    # Values inherited from the more strongly supported segment
+    df <- rbind(df[-c(i, i + 1L), , drop = FALSE], new)
+    df <- df[order(match(NormChr(df$Chromosome), c(as.character(1:22), 'X', 'Y')),
+                   df$Start), , drop = FALSE]
+    rownames(df) <- NULL
+    i <- 1L
   }
-  return(df)
+  df
 }
-
-
-
-
-
-
-

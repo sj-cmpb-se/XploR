@@ -36,7 +36,7 @@ RunPlotCNV <- function(
   if(gender == "female"){
     seg <- seg %>% dplyr::filter( chrom != "Y")
   }
-  cov <- CorrectGender(cov = cov, seg = seg)
+
   if(gender == "female"){
     cov <- cov %>% dplyr::filter(CONTIG != "Y")
   }
